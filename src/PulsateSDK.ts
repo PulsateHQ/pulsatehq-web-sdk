@@ -16,10 +16,10 @@ import { GUID, User } from "./types/lib.js";
 import { DOM } from "./DOM/index.js";
 import {
   clearBlockedInApp,
+  clearBlockedInAppOfOtherUser,
   consumePendingInAppEnabled,
   getBlockedInApp,
   isInAppEnabled,
-  readSessionAlias,
   setBlockedInApp,
   setInAppEnabled,
 } from "./inAppStorage.js";
@@ -114,8 +114,9 @@ export default class PulsateSDKModel {
     // over a pending value; a resumed session keeps its own.
     if (this.userAlias) {
       consumePendingInAppEnabled(this.userAlias);
+      clearBlockedInAppOfOtherUser(this.userAlias);
     }
-    this.applyQueuedInAppCalls(this.userAlias || readSessionAlias());
+    this.applyQueuedInAppCalls(this.userAlias || this.readSessionAlias());
 
     if (this.isActiveIntegration) {
       this.startUserSession(showInapp)
@@ -148,6 +149,20 @@ export default class PulsateSDKModel {
     return Boolean(this.userAlias && this.#clientKey);
   }
 
+  /**
+   * The alias of the session this tab would resume ("pws"), read without throwing, so the
+   * in-app calls queued before the session resumes apply to that user.
+   */
+  private readSessionAlias(): GUID {
+    try {
+      const raw = sessionStorage.getItem("pws");
+      const alias = raw ? JSON.parse(raw)?.alias : "";
+      return typeof alias === "string" ? alias : "";
+    } catch {
+      return "";
+    }
+  }
+
   /** The alias the in-app flag is read from / written to; "" = none known (pending). */
   get inAppFlagAlias(): GUID {
     return this.#loggedOut ? "" : this.userAlias;
@@ -158,22 +173,27 @@ export default class PulsateSDKModel {
    * from the queue so none runs twice. A set(true) leaves its showLastInAppNotification
    * in their place, which runs with the other waiting events once the session is active.
    * `alias` is the user they apply to: the queued addUser's, or the session being resumed.
+   * A queued endSession ends that session, so the calls queued after it are pending.
    */
   private applyQueuedInAppCalls(alias: GUID) {
     const queued = this.waitingEvents;
     this.waitingEvents = [];
+    let current = alias;
 
     queued.forEach((event) => {
       if (event.c === "setInAppNotificationEnabled") {
-        this.setInAppEnabledFor(alias, event.args?.[0]);
+        this.setInAppEnabledFor(current, event.args?.[0]);
       } else if (event.c === "isInAppNotificationEnabled") {
         const callback = event.args?.[0];
         if (typeof callback === "function") {
           // read now, in queue order; called once window.PulsateSDK is fully wired
-          const enabled = isInAppEnabled(alias);
+          const enabled = isInAppEnabled(current);
           Promise.resolve().then(() => callback(enabled));
         }
       } else {
+        if (event.c === "endSession") {
+          current = "";
+        }
         this.waitingEvents.push(event);
       }
     });
@@ -330,6 +350,8 @@ export default class PulsateSDKModel {
     this.#session = "inactive";
     sessionStorage.removeItem("pws");
     clearBlockedInApp();
+    // the ended user's in-app is not shown after it, to them or to the next user
+    this.#inApp = null;
   }
 
   private async addUserDetails() {
@@ -435,9 +457,15 @@ export default class PulsateSDKModel {
     user: User,
     { showInapp }: { showInapp: boolean } = { showInapp: true }
   ): void {
+    const previousAlias = this.userAlias;
     this.user = user;
     this.#loggedOut = false;
     consumePendingInAppEnabled(this.userAlias);
+    // another user without endSession: the previous user's in-app is dropped
+    clearBlockedInAppOfOtherUser(this.userAlias);
+    if (previousAlias !== this.userAlias) {
+      this.#inApp = null;
+    }
     this.startUserSession(showInapp)
       .then(() => this.addUserDetails())
       .catch((error) => this.#errorHandler(error));
@@ -568,10 +596,18 @@ export default class PulsateSDKModel {
     }
 
     const alias = this.userAlias;
-    const render = () => {
+    const render = (branding: Branding | null) => {
       if (!this.isActiveSession || this.userAlias !== alias) {
         // the session ended (or another user signed in) while the branding was loading
         return;
+      }
+      if (ifEnabled && !isInAppEnabled(alias)) {
+        // disabled again while the branding was loading: held back again, already counted
+        setBlockedInApp(alias, blocked.inApp);
+        return;
+      }
+      if (branding) {
+        this.applyBranding(blocked.inApp, branding);
       }
       new InAppLarge(alias, this.#clientKey, this.#errorHandler).showInapp(
         blocked.inApp,
@@ -581,13 +617,10 @@ export default class PulsateSDKModel {
     };
 
     fetchBranding(this.userAlias, this.#clientKey)
-      .then((branding) => {
-        this.applyBranding(blocked.inApp, branding);
-        render();
-      })
+      .then((branding) => render(branding))
       .catch((error) => {
         console.error("Failed to fetch branding:", error);
-        render();
+        render(null);
       });
   }
 }

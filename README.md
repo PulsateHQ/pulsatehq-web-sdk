@@ -164,7 +164,8 @@ nothing if no in-app was held back.
   Web SDK does not show small ones). With `{ showInapp: false }` nothing is held back, and
   `getInappNotification` ignores the setting: it returns the in-app as it always has.
 - The setting lives in `localStorage` (`pws_inapp_enabled`) and the held-back in-app in
-  `sessionStorage` (`pws_blocked_inapp`). If the browser refuses to save the setting, it
+  `sessionStorage` (`pws_blocked_inapp`). Only users who turned in-apps off are listed in
+  `pws_inapp_enabled`: `setInAppNotificationEnabled(true)` removes the user's entry. If the browser refuses to save the setting, it
   only lasts for the current page; if it refuses to save the held-back in-app, that
   in-app cannot be shown later.
 

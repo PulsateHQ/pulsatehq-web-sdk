@@ -4,9 +4,10 @@ import { InAppNotificationLarge } from "./types/notification.type.js";
 /**
  * In-app enable/disable state (parity with the native SDKs' setInAppNotificationEnabled).
  *
- * - The flag lives in localStorage under one key, as a map { "<alias>": boolean }.
- *   A missing alias means enabled. The "" entry is the pending value of a `set` made
- *   while no alias is known; the next alias that logs in takes it over.
+ * - The flag lives in localStorage under one key, as a map { "<alias>": false }.
+ *   A missing alias means enabled: only aliases with in-apps off are kept in the browser.
+ *   The "" entry is the pending value (true or false) of a `set` made while no alias is
+ *   known; the next alias that logs in takes it over.
  * - The in-app blocked while disabled lives in sessionStorage, tagged with its alias.
  *
  * Storage can be unavailable (Safari private mode, disabled cookies): a failed read
@@ -47,6 +48,7 @@ function readEnabledMap(): EnabledMap {
 function writeEnabledMap(map: EnabledMap) {
   try {
     localStorage.setItem(ENABLED_KEY, JSON.stringify(map));
+    enabledFallback = null;
   } catch {
     enabledFallback = { ...map };
   }
@@ -58,10 +60,24 @@ export function isInAppEnabled(alias: GUID): boolean {
   return value !== false;
 }
 
+/** An alias's entry: false is stored, true (the default) removes it. */
+function storeForAlias(map: EnabledMap, alias: GUID, enabled: boolean) {
+  if (enabled) {
+    delete map[alias];
+  } else {
+    map[alias] = false;
+  }
+}
+
 /** Stores the value for `alias`; with no alias, stores it as pending. */
 export function setInAppEnabled(alias: GUID, enabled: boolean) {
   const map = readEnabledMap();
-  map[alias || PENDING] = enabled;
+  if (alias) {
+    storeForAlias(map, alias, enabled);
+  } else {
+    // a pending true is kept: it must still override the next alias's stored false
+    map[PENDING] = enabled;
+  }
   writeEnabledMap(map);
 }
 
@@ -76,7 +92,7 @@ export function consumePendingInAppEnabled(alias: GUID) {
     return;
   }
 
-  map[alias] = map[PENDING];
+  storeForAlias(map, alias, map[PENDING] !== false);
   delete map[PENDING];
   writeEnabledMap(map);
 }
@@ -103,24 +119,18 @@ export function setBlockedInApp(alias: GUID, inApp: InAppNotificationLarge) {
   }
 }
 
+/** Clears the blocked in-app if it belongs to another user than `alias`. */
+export function clearBlockedInAppOfOtherUser(alias: GUID) {
+  const blocked = getBlockedInApp();
+  if (blocked && blocked.alias !== alias) {
+    clearBlockedInApp();
+  }
+}
+
 export function clearBlockedInApp() {
   try {
     sessionStorage.removeItem(BLOCKED_KEY);
   } catch {
     // nothing to clear
-  }
-}
-
-/**
- * The alias of the session this tab would resume ("pws"), read without throwing, so the
- * in-app calls queued before the session resumes apply to that user.
- */
-export function readSessionAlias(): GUID {
-  try {
-    const raw = sessionStorage.getItem("pws");
-    const alias = raw ? JSON.parse(raw)?.alias : "";
-    return typeof alias === "string" ? alias : "";
-  } catch {
-    return "";
   }
 }
