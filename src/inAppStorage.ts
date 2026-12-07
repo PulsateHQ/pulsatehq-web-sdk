@@ -110,3 +110,17 @@ export function clearBlockedInApp() {
     // nothing to clear
   }
 }
+
+/**
+ * The alias of the session this tab would resume ("pws"), read without throwing, so the
+ * in-app calls queued before the session resumes apply to that user.
+ */
+export function readSessionAlias(): GUID {
+  try {
+    const raw = sessionStorage.getItem("pws");
+    const alias = raw ? JSON.parse(raw)?.alias : "";
+    return typeof alias === "string" ? alias : "";
+  } catch {
+    return "";
+  }
+}

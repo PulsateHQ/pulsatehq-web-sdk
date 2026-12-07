@@ -19,6 +19,7 @@ import {
   consumePendingInAppEnabled,
   getBlockedInApp,
   isInAppEnabled,
+  readSessionAlias,
   setBlockedInApp,
   setInAppEnabled,
 } from "./inAppStorage.js";
@@ -73,13 +74,6 @@ export default class PulsateSDKModel {
     this.#clientKey = args[0].find((a: any) => a.key)?.key || null;
     this.user = args[0].find((a: any) => a.alias) || null;
 
-    // No addUser queued: resume the session this tab already has, if any.
-    const session = sessionStorage.getItem("pws");
-    const resumed = Boolean(session && !this.userAlias);
-    if (resumed) {
-      this.user = JSON.parse(session as string);
-    }
-
     this.waitingEvents = args[0].filter((a: any) => a.c) || [];
 
     const showInappSetting = args[0].find((a: any) => "showInapp" in a);
@@ -115,16 +109,26 @@ export default class PulsateSDKModel {
       DOM.attachStylesheet();
     }
 
-    consumePendingInAppEnabled(this.userAlias);
-    // Before the session starts, so a queued set(false) blocks this page's in-app.
-    this.applyQueuedInAppCalls();
+    // In-app enable/disable: the queued set/isEnabled calls run before the session starts
+    // or resumes, so a queued set(false) blocks this page's in-app. Only an addUser takes
+    // over a pending value; a resumed session keeps its own.
+    if (this.userAlias) {
+      consumePendingInAppEnabled(this.userAlias);
+    }
+    this.applyQueuedInAppCalls(this.userAlias || readSessionAlias());
 
-    if (resumed) {
-      this.storeSession();
-    } else if (this.isActiveIntegration) {
+    if (this.isActiveIntegration) {
       this.startUserSession(showInapp)
         .then(() => this.addUserDetails())
         .catch((error) => this.#errorHandler(error));
+    }
+
+    const session = sessionStorage.getItem("pws");
+    if (session && !this.userAlias) {
+      const user = JSON.parse(session);
+      this.user = user;
+
+      this.storeSession();
     }
   }
 
@@ -153,19 +157,20 @@ export default class PulsateSDKModel {
    * Runs the set/isEnabled calls queued by the snippet, in queue order, and removes them
    * from the queue so none runs twice. A set(true) leaves its showLastInAppNotification
    * in their place, which runs with the other waiting events once the session is active.
+   * `alias` is the user they apply to: the queued addUser's, or the session being resumed.
    */
-  private applyQueuedInAppCalls() {
+  private applyQueuedInAppCalls(alias: GUID) {
     const queued = this.waitingEvents;
     this.waitingEvents = [];
 
     queued.forEach((event) => {
       if (event.c === "setInAppNotificationEnabled") {
-        this.setInAppNotificationEnabled(event.args?.[0]);
+        this.setInAppEnabledFor(alias, event.args?.[0]);
       } else if (event.c === "isInAppNotificationEnabled") {
         const callback = event.args?.[0];
         if (typeof callback === "function") {
           // read now, in queue order; called once window.PulsateSDK is fully wired
-          const enabled = isInAppEnabled(this.inAppFlagAlias);
+          const enabled = isInAppEnabled(alias);
           Promise.resolve().then(() => callback(enabled));
         }
       } else {
@@ -228,14 +233,17 @@ export default class PulsateSDKModel {
 
     this.storeSession();
 
-    if (blocked) {
-      return;
-    }
-
+    // Replaces showInapp() below: a blocked in-app still gets the branding (getInappNotification
+    // can render it from #inApp), but is not shown.
     const showOrBlock = () => {
+      if (blocked) {
+        return;
+      }
       if (rawInApp && !isInAppEnabled(alias)) {
-        // disabled while branding was loading
-        this.blockInApp(alias, rawInApp);
+        // disabled while branding was loading; not kept if the session ended meanwhile
+        if (this.isActiveSession && this.userAlias === alias) {
+          this.blockInApp(alias, rawInApp);
+        }
         return;
       }
       this.showInapp();
@@ -495,6 +503,10 @@ export default class PulsateSDKModel {
    * across sessions. Called before any user is known, it applies to the next addUser.
    */
   public setInAppNotificationEnabled(enabled: boolean): void {
+    this.setInAppEnabledFor(this.inAppFlagAlias, enabled);
+  }
+
+  private setInAppEnabledFor(alias: GUID, enabled: boolean): void {
     if (typeof enabled !== "boolean") {
       this.#errorHandler(
         new Error("PulsateSDK: setInAppNotificationEnabled expects a boolean")
@@ -502,7 +514,7 @@ export default class PulsateSDKModel {
       return;
     }
 
-    setInAppEnabled(this.inAppFlagAlias, enabled);
+    setInAppEnabled(alias, enabled);
 
     if (enabled) {
       // as on Android: re-enabling shows the in-app blocked meanwhile. If the session is

@@ -154,15 +154,19 @@ nothing if no in-app was held back.
   user (`alias`). It survives page loads, new tabs and browser restarts, and `endSession()`
   does not reset it. Another user on the same browser has their own setting.
 - **Before `addUser`.** A call made before any user is added (for example on a login page)
-  applies to the user who is added next, also on a later page.
+  applies to the user who is added next, also on a later page. A session that was not
+  ended is resumed on the next page, and its user still counts as the current one: call
+  `endSession()` at logout, so that a call on the login page waits for the next user.
 - **The held-back in-app** is kept for the current browser tab: it survives a reload but
   not a new tab. Only the latest one is kept, it is never shown to a different user, it
   is shown at most once, and `endSession()` discards it.
-- Only large in-apps are affected (the Web SDK does not show small ones). With
-  `{ showInapp: false }` nothing is held back.
+- Only in-apps the SDK shows by itself are affected: large ones, at session start (the
+  Web SDK does not show small ones). With `{ showInapp: false }` nothing is held back, and
+  `getInappNotification` ignores the setting: it returns the in-app as it always has.
 - The setting lives in `localStorage` (`pws_inapp_enabled`) and the held-back in-app in
-  `sessionStorage` (`pws_blocked_inapp`). If the browser cannot save to storage, the
-  setting only lasts for the current page and a held-back in-app cannot be shown later.
+  `sessionStorage` (`pws_blocked_inapp`). If the browser refuses to save the setting, it
+  only lasts for the current page; if it refuses to save the held-back in-app, that
+  in-app cannot be shown later.
 
 ## Ordering
 

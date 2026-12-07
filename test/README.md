@@ -65,7 +65,8 @@ npm run test:pw
 | `feed.spec.ts` | Feed Narrow Viewport (720px) | narrow grid layout, narrow card back |
 | `inapp-enable-disable.spec.ts` | In-app enable/disable (`setInAppNotificationEnabled`, `isInAppNotificationEnabled`, `showLastInAppNotification`) | behaviour only (no screenshots), run against both the UMD bundle and the npm `PulsateSDK` class |
 
-**Total: 38 tests** (visual screenshots + DOM attribute assertions)
+Visual screenshots, DOM attribute assertions and behaviour-only specs. For the current
+test count, run `npm run test:pw -- --list`.
 
 ## How It Works
 

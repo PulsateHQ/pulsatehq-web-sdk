@@ -182,8 +182,6 @@ for (const h of HARNESSES) {
     test.describe('InApp enable/disable — One', () => {
       test('set(false) on a page with no user applies to the user who logs in next', async ({ page }) => {
         const { stats } = await setup(page, [LARGE]);
-        const brandingRequests: string[] = [];
-        page.on('request', (r) => r.url().includes('/api/v1/branding') && brandingRequests.push(r.url()));
 
         await openLoggedOut(page);
         await setEnabled(page, false);
@@ -193,8 +191,6 @@ for (const h of HARNESSES) {
         await settle(page);
 
         await expect(page.locator('.pws-modal')).toHaveCount(0);
-        // blocked at session start, before anything is prepared for rendering
-        expect(brandingRequests).toEqual([]);
         await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
         expect(stats.every((s) => s.alias === ALIAS_A)).toBe(true);
         expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
@@ -475,6 +471,32 @@ for (const h of HARNESSES) {
         await settle(page);
         await expect(page.locator('.pws-modal')).toHaveCount(1);
       });
+
+      test('an in-app blocked at session start still gets the branding getInappNotification renders', async ({ page }) => {
+        const FEED_URL = 'https://bank.example/feed';
+        const openFeedInApp = structuredClone(LARGE);
+        const cta = openFeedInApp.in_app_notification.front.find((f: any) => f.type === 'call_to_action');
+        cta.attrs[0].destination_type = 'openfeed';
+        await setup(page, [openFeedInApp]);
+        await page.route('**/api/v1/branding**', (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ enabled: true, feed_web_url: FEED_URL }),
+          })
+        );
+        await disableFor(page, ALIAS_A);
+
+        const branding = page.waitForResponse('**/api/v1/branding**');
+        await openAs(page, ALIAS_A);
+        await branding;
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+
+        await page.evaluate(() => (window as any).PulsateSDK.getInappNotification(() => {}));
+
+        await expect(page.locator('.pws-cta-item').first()).toHaveAttribute('href', FEED_URL);
+      });
     });
 
     test.describe('InApp enable/disable — Interface (calls queued before the bundle loads)', () => {
@@ -596,6 +618,29 @@ for (const h of HARNESSES) {
 
         await expect(page.locator('.pws-modal')).toBeVisible();
       });
+
+      test('a set queued on a page that resumes the session applies to the resumed user', async ({ page }) => {
+        await setup(page);
+        await openAs(page, ALIAS_A);
+
+        await queueBeforeLoad(page, (sdk) => sdk.setInAppNotificationEnabled(false));
+        await page.goto(harness('?queue=1'));
+        await settle(page);
+
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false });
+      });
+
+      test('a resumed session does not take over a pending value (e.g. set on a login page in another tab)', async ({ page }) => {
+        await setup(page);
+        await openAs(page, ALIAS_A);
+        await page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ '': false })), FLAG_KEY);
+
+        await page.goto(harness());
+        await settle(page);
+
+        expect(await flagMap(page)).toEqual({ '': false });
+        expect((await isEnabled(page)).value).toBe(true);
+      });
     });
 
     test.describe('InApp enable/disable — Interface', () => {
@@ -647,6 +692,27 @@ for (const h of HARNESSES) {
         await setEnabled(page, false);
         expect((await isEnabled(page)).value).toBe(false);
         expect(errors).toEqual([]);
+      });
+
+      test('sessionStorage throws: the session still starts, as it did before these methods existed', async ({ page }) => {
+        // The class calls addUser only after its constructor, whose session-resume read
+        // throws first: it never started a session with sessionStorage blocked.
+        test.skip(isNpmClass(), 'npm class: no session with sessionStorage blocked, before or after');
+        await page.addInitScript(() => {
+          for (const method of ['getItem', 'setItem', 'removeItem'] as const) {
+            const original = Storage.prototype[method] as (...a: any[]) => any;
+            (Storage.prototype as any)[method] = function (this: Storage, ...a: any[]) {
+              if (this === window.sessionStorage) throw new DOMException('blocked', 'SecurityError');
+              return original.apply(this, a);
+            };
+          }
+        });
+        await setup(page, [LARGE]);
+
+        const sessionStarted = page.waitForRequest('**/api/v1/session/start');
+        await page.goto(harness(`?alias=${ALIAS_A}`));
+
+        await sessionStarted;
       });
 
       test('showLast applies the branding to the blocked in-app before showing it', async ({ page }) => {
@@ -724,6 +790,24 @@ for (const h of HARNESSES) {
         await expect(page.locator('.pws-modal')).toHaveCount(0);
         await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
         expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+      });
+
+      test('set(false) then endSession while branding is loading: the in-app is neither shown nor kept', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await page.route('**/api/v1/branding**', async (route) => {
+          await page.evaluate(() => {
+            (window as any).PulsateSDK.setInAppNotificationEnabled(false);
+            (window as any).PulsateSDK.endSession();
+          });
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) });
+        });
+
+        await openAs(page, ALIAS_A);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual([]);
+        expect(await blockedInApp(page)).toBeNull();
       });
 
       test('endSession while showLast loads the branding: the in-app is not shown', async ({ page }) => {

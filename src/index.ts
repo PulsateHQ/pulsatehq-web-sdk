@@ -14,7 +14,7 @@ export interface PulsateOptions {
 /**
  * Pulsate Web SDK.
  *
- * Touches `document` and `sessionStorage` on construction, so in a
+ * Touches `document`, `sessionStorage` and `localStorage` on construction, so in a
  * server-rendered application it must be instantiated on the client only.
  */
 export default class PulsateSDK {
