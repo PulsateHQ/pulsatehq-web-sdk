@@ -41,6 +41,9 @@ jobs:
       - name: Build demo bundle (needed by tests)
         run: npm run build
 
+      - name: Build npm package (needed by tests)
+        run: npm run build:npm
+
       - name: Playwright tests
         run: npm run test:pw
 

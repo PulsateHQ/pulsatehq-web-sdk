@@ -16,8 +16,9 @@ cd sdk
 npm install
 npx playwright install chromium
 
-# Build the SDK (required before running tests)
+# Build the SDK and the npm package (both required before running tests)
 npm run build
+npm run build:npm
 
 # Run all visual tests
 npm run test:pw
@@ -30,6 +31,7 @@ npm run test:pw
 | `npm run test:pw` | Run all visual tests |
 | `npm run test:pw:update` | Run tests and update baseline screenshots |
 | `npm run build` | Build SDK (must run before tests) |
+| `npm run build:npm` | Build the npm package into `dist-npm/` (must run before tests: `inapp-enable-disable-npm.html` imports it) |
 
 ## Test Coverage
 
@@ -61,6 +63,7 @@ npm run test:pw
 | `feed.spec.ts` | Feed Table Back | table card back screenshot, table row count assertion |
 | `feed.spec.ts` | Feed Branded Button | branded orange dismiss button |
 | `feed.spec.ts` | Feed Narrow Viewport (720px) | narrow grid layout, narrow card back |
+| `inapp-enable-disable.spec.ts` | In-app enable/disable (`setInAppNotificationEnabled`, `isInAppNotificationEnabled`, `showLastInAppNotification`) | behaviour only (no screenshots), run against both the UMD bundle and the npm `PulsateSDK` class |
 
 **Total: 38 tests** (visual screenshots + DOM attribute assertions)
 
@@ -101,6 +104,8 @@ test/
     inapp-large.html
     inapp-small.html
     feed.html
+    inapp-enable-disable.html      # behaviour harness, UMD bundle: ?alias=…&showInapp=0&queue=1
+    inapp-enable-disable-npm.html  # same, npm PulsateSDK class (imports dist-npm/index.js)
   playwright/
     playwright.config.ts     # Viewport 1280x720, maxDiffPixels: 50
     helpers/

@@ -63,6 +63,28 @@ export default class PulsateSDK {
     this.#sdk.setErrorHandler(handler);
   }
 
+  /**
+   * Enables or disables in-app notifications for the current user, kept across sessions.
+   * Called before `addUser`, it applies to the user who is added next. `true` also shows
+   * the in-app blocked while they were disabled.
+   */
+  setInAppNotificationEnabled(enabled: boolean): void {
+    this.#sdk.setInAppNotificationEnabled(enabled);
+  }
+
+  /** Calls `callback` with the current user's setting (`true` by default). */
+  isInAppNotificationEnabled(callback: (enabled: boolean) => void): void {
+    this.#sdk.isInAppNotificationEnabled(callback);
+  }
+
+  /**
+   * Shows the in-app blocked while in-app notifications were disabled, even if they still
+   * are. Does nothing if none was blocked.
+   */
+  showLastInAppNotification(): void {
+    this.#sdk.showLastInAppNotification();
+  }
+
   endSession(): void {
     this.#sdk.endSession();
   }

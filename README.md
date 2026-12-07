@@ -121,6 +121,49 @@ console.
 
 Ends the current session.
 
+### `setInAppNotificationEnabled(enabled)`
+
+Enables or disables in-app notifications for the current user, for example to hold
+them back during a payment flow or until the user has signed in. While disabled, an
+in-app that arrives is not shown: it is reported as delivered and bounced, and kept so
+it can be shown later. Passing `true` shows that held-back in-app.
+
+```js
+pulsate.setInAppNotificationEnabled(false); // hold in-apps back
+// ...
+pulsate.setInAppNotificationEnabled(true); // allow them again, and show the held-back one
+```
+
+### `isInAppNotificationEnabled(callback)`
+
+Calls `callback` with the current user's setting, `true` by default.
+
+```js
+pulsate.isInAppNotificationEnabled((enabled) => console.log(enabled));
+```
+
+### `showLastInAppNotification()`
+
+Shows the in-app held back while in-app notifications were disabled, even if they still
+are. It reports an impression, which removes the bounce from the campaign stats. Does
+nothing if no in-app was held back.
+
+## Controlling in-app notifications
+
+- **Per user, kept across sessions.** The setting is saved in the browser for the current
+  user (`alias`). It survives page loads, new tabs and browser restarts, and `endSession()`
+  does not reset it. Another user on the same browser has their own setting.
+- **Before `addUser`.** A call made before any user is added (for example on a login page)
+  applies to the user who is added next, also on a later page.
+- **The held-back in-app** is kept for the current browser tab: it survives a reload but
+  not a new tab. Only the latest one is kept, it is never shown to a different user, it
+  is shown at most once, and `endSession()` discards it.
+- Only large in-apps are affected (the Web SDK does not show small ones). With
+  `{ showInapp: false }` nothing is held back.
+- The setting lives in `localStorage` (`pws_inapp_enabled`) and the held-back in-app in
+  `sessionStorage` (`pws_blocked_inapp`). If the browser cannot save to storage, the
+  setting only lasts for the current page and a held-back in-app cannot be shown later.
+
 ## Ordering
 
 `addUser` sets the user synchronously and then starts the session in the
@@ -129,7 +172,8 @@ background. What that means per method:
 | | requires | if called too early |
 | --- | --- | --- |
 | `showFeed`, `saveEvent` | a user to be set — so, `addUser` to have been *called* | **nothing happens, silently** |
-| `getUnreadCount`, `getInappNotification` | the session to be *active* | queued, then replayed automatically |
+| `getUnreadCount`, `getInappNotification`, `showLastInAppNotification` | the session to be *active* | queued, then replayed automatically |
+| `setInAppNotificationEnabled`, `isInAppNotificationEnabled` | nothing | before `addUser` they apply to the user added next |
 
 In practice: call `addUser` first and everything else works on the next line.
 

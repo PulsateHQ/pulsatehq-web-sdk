@@ -22,4 +22,7 @@ import "./styles/preview.css";
   p.PulsateSDK.saveEvent = Pulsate.saveEvent;
   p.PulsateSDK.setErrorHandler = Pulsate.setErrorHandler;
   p.PulsateSDK.getInappNotification = Pulsate.getInappNotification;
+  p.PulsateSDK.setInAppNotificationEnabled = Pulsate.setInAppNotificationEnabled;
+  p.PulsateSDK.isInAppNotificationEnabled = Pulsate.isInAppNotificationEnabled;
+  p.PulsateSDK.showLastInAppNotification = Pulsate.showLastInAppNotification;
 })(window);

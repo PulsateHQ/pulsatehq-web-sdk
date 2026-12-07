@@ -38,6 +38,15 @@
         PulsateSDK.getInappNotification = function () {
           PulsateSDK.init({ c: "getInappNotification", args: arguments });
         };
+        PulsateSDK.setInAppNotificationEnabled = function () {
+          PulsateSDK.init({ c: "setInAppNotificationEnabled", args: arguments });
+        };
+        PulsateSDK.isInAppNotificationEnabled = function () {
+          PulsateSDK.init({ c: "isInAppNotificationEnabled", args: arguments });
+        };
+        PulsateSDK.showLastInAppNotification = function () {
+          PulsateSDK.init({ c: "showLastInAppNotification", args: arguments });
+        };
 
         p.PulsateSDK = PulsateSDK;
         PulsateSDK.init({ key: a });

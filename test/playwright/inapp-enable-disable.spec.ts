@@ -1,0 +1,748 @@
+import { test, expect, type Page } from '@playwright/test';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { mockCommonRoutes } from './helpers/mock-routes.js';
+
+/**
+ * setInAppNotificationEnabled / isInAppNotificationEnabled / showLastInAppNotification
+ * (parity with the native SDKs).
+ * Behaviour only: asserts on the DOM, the /statistics request bodies and storage, no screenshots.
+ */
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const fixture = (name: string) =>
+  JSON.parse(fs.readFileSync(path.resolve(__dirname, `../fixtures/${name}`), 'utf-8'));
+
+const LARGE = fixture('inapp-large-notification.json');
+const LARGE_NEWER = fixture('inapp-large-text-only.json');
+const SMALL = fixture('inapp-small-notification.json');
+const NONE = {};
+
+const CAMPAIGN = 'test-campaign-guid-001';
+const CAMPAIGN_NEWER = 'test-campaign-guid-text-only';
+
+const ALIAS_A = 'user-a';
+const ALIAS_B = 'user-b';
+
+const FLAG_KEY = 'pws_inapp_enabled';
+const BLOCKED_KEY = 'pws_blocked_inapp';
+
+type Stat = { alias: string; campaignGuid: string; key: string };
+
+/**
+ * Mocks the API. `sessionResponses` are returned by successive session/start calls; the last
+ * one repeats. Returns the recorded /statistics bodies.
+ */
+async function setup(page: Page, sessionResponses: object[] = [NONE]) {
+  await mockCommonRoutes(page);
+
+  const queue = [...sessionResponses];
+  await page.route('**/api/v1/session/start', (route) => {
+    const body = queue.length > 1 ? queue.shift() : queue[0];
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+
+  await page.route('**/api/v1/session/end', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
+  );
+
+  const stats: Stat[] = [];
+  await page.route('**/api/v1/statistics', (route) => {
+    stats.push(route.request().postDataJSON());
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+
+  return { stats };
+}
+
+// Clean URLs: `serve` redirects `*.html` to them and drops the query string on the way.
+// The same tests run against the UMD bundle (script-tag snippet) and the npm package's class.
+const HARNESSES = [
+  { name: 'UMD bundle', path: '/test/visual/inapp-enable-disable' },
+  { name: 'npm PulsateSDK class', path: '/test/visual/inapp-enable-disable-npm' },
+];
+// Set in beforeEach: a worker runs one test at a time.
+let harnessPath = HARNESSES[0].path;
+const isNpmClass = () => harnessPath === HARNESSES[1].path;
+// The class resumes the tab's session on construction, so its addUser on a reloaded page
+// does not call session/start again: a newer in-app never arrives after a reload there.
+const NO_NEW_SESSION_ON_RELOAD = 'npm class: no session/start on a reload in the same tab';
+const harness = (query = '') => `${harnessPath}${query}`;
+
+/**
+ * Loads the harness as a logged-in page (addUser queued before the bundle) and waits for session
+ * start. With `queue`, the page first runs the `window.__pwsBeforeLoad` set by `queueBeforeLoad`.
+ */
+async function openAs(page: Page, alias: string, { showInapp = true, queue = false } = {}) {
+  const sessionUpdated = page.waitForRequest('**/api/v1/session/update');
+  await page.goto(
+    harness(`?alias=${alias}${showInapp ? '' : '&showInapp=0'}${queue ? '&queue=1' : ''}`)
+  );
+  await sessionUpdated;
+}
+
+/** Calls made through the snippet stubs before the bundle loads (pages opened with `queue`). */
+async function queueBeforeLoad(page: Page, fn: (sdk: any) => void) {
+  await page.addInitScript(`window.__pwsBeforeLoad = ${fn.toString()};`);
+}
+
+/** Loads the harness with no user (e.g. a login page). */
+async function openLoggedOut(page: Page) {
+  await page.goto(harness());
+}
+
+/** Gives fire-and-forget work (stats, branding) time to land before asserting that nothing happened. */
+const settle = (page: Page) => page.waitForTimeout(300);
+
+const keysFor = (stats: Stat[], campaignGuid: string) =>
+  stats.filter((s) => s.campaignGuid === campaignGuid).map((s) => s.key);
+
+const setEnabled = (page: Page, enabled: unknown) =>
+  page.evaluate((v) => (window as any).PulsateSDK.setInAppNotificationEnabled(v), enabled);
+
+/** Resolves with the reported value and how many times the callback fired. */
+const isEnabled = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<{ value: boolean; calls: number }>((resolve) => {
+        let calls = 0;
+        let value: boolean;
+        (window as any).PulsateSDK.isInAppNotificationEnabled((v: boolean) => {
+          calls += 1;
+          value = v;
+        });
+        setTimeout(() => resolve({ value, calls }), 50);
+      })
+  );
+
+const showLast = (page: Page) =>
+  page.evaluate(() => (window as any).PulsateSDK.showLastInAppNotification());
+
+const endSession = async (page: Page) => {
+  const ended = page.waitForRequest('**/api/v1/session/end');
+  await page.evaluate(() => (window as any).PulsateSDK.endSession());
+  await ended;
+};
+
+const flagMap = (page: Page) =>
+  page.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null'), FLAG_KEY);
+
+const blockedInApp = (page: Page) =>
+  page.evaluate((k) => JSON.parse(sessionStorage.getItem(k) || 'null'), BLOCKED_KEY);
+
+/** Precondition: in-apps disabled for `alias`, written the way the SDK stores it. */
+async function disableFor(page: Page, alias: string) {
+  await openLoggedOut(page);
+  await page.evaluate(([k, a]) => localStorage.setItem(k, JSON.stringify({ [a]: false })), [FLAG_KEY, alias]);
+}
+
+for (const h of HARNESSES) {
+  test.describe(h.name, () => {
+    test.beforeEach(() => {
+      harnessPath = h.path;
+    });
+
+    test.describe('InApp enable/disable — Zero', () => {
+      test('no flag stored: the in-app shows and sends delivery + impression', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+
+        await openAs(page, ALIAS_A);
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_impression']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('isInAppNotificationEnabled reports true, exactly once, with nothing stored', async ({ page }) => {
+        await setup(page);
+
+        await openLoggedOut(page);
+        expect(await isEnabled(page)).toEqual({ value: true, calls: 1 });
+
+        await openAs(page, ALIAS_A);
+        expect(await isEnabled(page)).toEqual({ value: true, calls: 1 });
+        expect(await flagMap(page)).toBeNull();
+      });
+
+      test('showLastInAppNotification with nothing blocked does nothing', async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await openAs(page, ALIAS_A);
+
+        await showLast(page);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(stats).toEqual([]);
+      });
+    });
+
+    test.describe('InApp enable/disable — One', () => {
+      test('set(false) on a page with no user applies to the user who logs in next', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        const brandingRequests: string[] = [];
+        page.on('request', (r) => r.url().includes('/api/v1/branding') && brandingRequests.push(r.url()));
+
+        await openLoggedOut(page);
+        await setEnabled(page, false);
+        expect(await flagMap(page)).toEqual({ '': false });
+
+        await openAs(page, ALIAS_A);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        // blocked at session start, before anything is prepared for rendering
+        expect(brandingRequests).toEqual([]);
+        await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(stats.every((s) => s.alias === ALIAS_A)).toBe(true);
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false });
+        expect(await isEnabled(page)).toEqual({ value: false, calls: 1 });
+      });
+
+      test('set with a user logged in is stored for that user', async ({ page }) => {
+        await setup(page);
+        await openAs(page, ALIAS_A);
+
+        await setEnabled(page, false);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false });
+        expect((await isEnabled(page)).value).toBe(false);
+
+        await setEnabled(page, true);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: true });
+        expect((await isEnabled(page)).value).toBe(true);
+      });
+    });
+
+    test.describe('InApp enable/disable — One (showing the blocked in-app)', () => {
+      test('showLast shows it while still disabled, records only the impression, and runs once', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await showLast(page);
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect
+          .poll(() => keysFor(stats, CAMPAIGN))
+          .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+        expect(await blockedInApp(page)).toBeNull();
+        expect((await isEnabled(page)).value).toBe(false);
+
+        await showLast(page);
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+      });
+
+      test('set(true) shows the blocked in-app, impression only', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await setEnabled(page, true);
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect
+          .poll(() => keysFor(stats, CAMPAIGN))
+          .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: true });
+      });
+    });
+
+    test.describe('InApp enable/disable — Many', () => {
+      test('the flag persists in a new page of the same browser', async ({ page, context }) => {
+        await setup(page);
+        await openAs(page, ALIAS_A);
+        await setEnabled(page, false);
+
+        const other = await context.newPage();
+        const { stats } = await setup(other, [LARGE]);
+        await openAs(other, ALIAS_A);
+        await settle(other);
+
+        await expect(other.locator('.pws-modal')).toHaveCount(0);
+        await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+      });
+
+      test('per user: B is not affected by A, and A keeps its value after B', async ({ page }) => {
+        const { stats } = await setup(page, [NONE, LARGE]);
+
+        await openAs(page, ALIAS_A);
+        await setEnabled(page, false);
+        await endSession(page);
+
+        await openAs(page, ALIAS_B);
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await endSession(page);
+
+        await openAs(page, ALIAS_A);
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+
+        const byAlias = (alias: string) => stats.filter((s) => s.alias === alias).map((s) => s.key);
+        expect(byAlias(ALIAS_B)).toEqual(['in_app_delivery', 'in_app_impression']);
+        expect(byAlias(ALIAS_A)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false });
+      });
+
+      test('a reload with no in-app keeps the blocked one', async ({ page }) => {
+        await setup(page, [LARGE, NONE]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN } });
+
+        await openAs(page, ALIAS_A);
+        await settle(page);
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+      });
+
+      test('after a reload, showLast shows the blocked in-app without a second delivery', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE, NONE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await openAs(page, ALIAS_A);
+        await showLast(page);
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect
+          .poll(() => keysFor(stats, CAMPAIGN))
+          .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+      });
+
+      test('a newer blocked in-app replaces the older one', async ({ page }) => {
+        test.skip(isNpmClass(), NO_NEW_SESSION_ON_RELOAD);
+        const { stats } = await setup(page, [LARGE, LARGE_NEWER]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await settle(page);
+
+        expect(await blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN_NEWER } });
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(keysFor(stats, CAMPAIGN_NEWER)).toEqual(['in_app_delivery', 'in_app_bounce']);
+      });
+
+      test('a newer in-app that is shown clears the older blocked one', async ({ page }) => {
+        test.skip(isNpmClass(), NO_NEW_SESSION_ON_RELOAD);
+        await setup(page, [LARGE, LARGE_NEWER]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+        await setEnabled(page, true);
+
+        await openAs(page, ALIAS_A);
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('a pending value persists across page loads until a user logs in', async ({ page }) => {
+        await setup(page);
+
+        await openLoggedOut(page);
+        await setEnabled(page, false);
+        await openLoggedOut(page);
+
+        expect((await isEnabled(page)).value).toBe(false);
+        expect(await flagMap(page)).toEqual({ '': false });
+      });
+    });
+
+    test.describe('InApp enable/disable — Boundaries', () => {
+      test('a small in-app while disabled is dropped as today: no bounce, nothing stored', async ({ page }) => {
+        const { stats } = await setup(page, [SMALL]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A);
+        await settle(page);
+
+        expect(stats).toEqual([]);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('showInapp: false while disabled behaves as today: no stats, nothing stored', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A, { showInapp: false });
+        await settle(page);
+
+        expect(stats).toEqual([]);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('a small in-app leaves an older blocked in-app in place', async ({ page }) => {
+        await setup(page, [LARGE, SMALL]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await settle(page);
+
+        expect(await blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN } });
+      });
+
+      test('an in-app under showInapp: false leaves an older blocked in-app in place', async ({ page }) => {
+        await setup(page, [LARGE, LARGE_NEWER]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A);
+        await openAs(page, ALIAS_A, { showInapp: false });
+        await settle(page);
+
+        expect(await blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN } });
+      });
+
+      test('endSession clears the blocked in-app, keeps the flag, and a later set is pending', async ({ page }) => {
+        await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await endSession(page);
+        expect(await blockedInApp(page)).toBeNull();
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false });
+
+        await setEnabled(page, true);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false, '': true });
+        expect((await isEnabled(page)).value).toBe(true);
+      });
+
+      test("set(true) then set(false) after endSession: the next user's in-app stays blocked", async ({ page }) => {
+        const { stats } = await setup(page, [NONE, LARGE]);
+        await openAs(page, ALIAS_A);
+        await endSession(page);
+
+        await setEnabled(page, true);
+        await setEnabled(page, false);
+        const sessionUpdated = page.waitForRequest('**/api/v1/session/update');
+        await page.evaluate(
+          (alias) => (window as any).PulsateSDK.addUser({ alias, guid: alias, firstName: 'Test', lastName: 'User' }),
+          ALIAS_B
+        );
+        await sessionUpdated;
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_B, inApp: { campaign_guid: CAMPAIGN } });
+        expect(await flagMap(page)).toEqual({ [ALIAS_B]: false });
+      });
+    });
+
+    test.describe('InApp enable/disable — Boundaries (who sees the blocked in-app)', () => {
+      test("another user in the same tab never sees the previous user's blocked in-app", async ({ page }) => {
+        const { stats } = await setup(page, [LARGE, NONE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ alias: ALIAS_A });
+
+        await openAs(page, ALIAS_B);
+        await showLast(page);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(stats.filter((s) => s.alias === ALIAS_B)).toEqual([]);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('getInappNotification renders the blocked in-app as before, and showLast then does nothing', async ({ page }) => {
+        await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        const gotMarkup = await page.evaluate(
+          () =>
+            new Promise<boolean>((resolve) =>
+              (window as any).PulsateSDK.getInappNotification((markup: unknown) => resolve(markup != null))
+            )
+        );
+        expect(gotMarkup).toBe(true);
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(await blockedInApp(page)).toBeNull();
+
+        await showLast(page);
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+      });
+    });
+
+    test.describe('InApp enable/disable — Interface (calls queued before the bundle loads)', () => {
+      test('set(false) queued with addUser blocks the in-app on the very first load', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await queueBeforeLoad(page, (sdk) => sdk.setInAppNotificationEnabled(false));
+
+        await openAs(page, ALIAS_A, { queue: true });
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false });
+      });
+
+      test('queued isInAppNotificationEnabled callbacks fire exactly once, in queue order', async ({ page }) => {
+        await setup(page);
+        await queueBeforeLoad(page, (sdk) => {
+          (window as any).__calls = [];
+          sdk.isInAppNotificationEnabled((v: boolean) => (window as any).__calls.push(v));
+          sdk.setInAppNotificationEnabled(false);
+          sdk.isInAppNotificationEnabled((v: boolean) => (window as any).__calls.push(v));
+        });
+
+        await openAs(page, ALIAS_A, { queue: true });
+        await settle(page);
+
+        expect(await page.evaluate(() => (window as any).__calls)).toEqual([true, false]);
+      });
+
+      test('a queued showLast runs after the block decision: it shows the in-app just blocked', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await queueBeforeLoad(page, (sdk) => {
+          sdk.setInAppNotificationEnabled(false);
+          sdk.showLastInAppNotification();
+        });
+
+        await openAs(page, ALIAS_A, { queue: true });
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect
+          .poll(() => keysFor(stats, CAMPAIGN))
+          .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('a queued set(true) shows the in-app blocked on an earlier page', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE, NONE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await queueBeforeLoad(page, (sdk) => sdk.setInAppNotificationEnabled(true));
+        await openAs(page, ALIAS_A, { queue: true });
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect
+          .poll(() => keysFor(stats, CAMPAIGN))
+          .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: true });
+      });
+
+      test('a queued set(true) then set(false) keeps the in-app blocked', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await queueBeforeLoad(page, (sdk) => {
+          sdk.setInAppNotificationEnabled(true);
+          sdk.setInAppNotificationEnabled(false);
+        });
+
+        await openAs(page, ALIAS_A, { queue: true });
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+      });
+
+      test('a queued set(true) with a newer in-app at session start shows only the newer one', async ({ page }) => {
+        test.skip(isNpmClass(), NO_NEW_SESSION_ON_RELOAD);
+        const { stats } = await setup(page, [LARGE, LARGE_NEWER]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await queueBeforeLoad(page, (sdk) => sdk.setInAppNotificationEnabled(true));
+        await openAs(page, ALIAS_A, { queue: true });
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(keysFor(stats, CAMPAIGN_NEWER)).toEqual(['in_app_delivery', 'in_app_impression']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('a queued set(false) does not overwrite a set(true) made while the session starts', async ({ page }) => {
+        await setup(page, [LARGE]);
+        await page.route('**/api/v1/session/start', async (route) => {
+          await page.evaluate(() => (window as any).PulsateSDK.setInAppNotificationEnabled(true));
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+        await queueBeforeLoad(page, (sdk) => sdk.setInAppNotificationEnabled(false));
+
+        await openAs(page, ALIAS_A, { queue: true });
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await settle(page);
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: true });
+      });
+
+      test('a resumed session (no addUser on this page) runs a queued showLast', async ({ page }) => {
+        await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await queueBeforeLoad(page, (sdk) => sdk.showLastInAppNotification());
+        await page.goto(harness('?queue=1'));
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+      });
+    });
+
+    test.describe('InApp enable/disable — Interface', () => {
+      test('the bundle exposes the new methods on window.PulsateSDK', async ({ page }) => {
+        await setup(page);
+        await openLoggedOut(page);
+
+        const types = await page.evaluate(() => [
+          typeof (window as any).PulsateSDK.setInAppNotificationEnabled,
+          typeof (window as any).PulsateSDK.isInAppNotificationEnabled,
+          typeof (window as any).PulsateSDK.showLastInAppNotification,
+        ]);
+        expect(types).toEqual(['function', 'function', 'function']);
+      });
+
+      test('isInAppNotificationEnabled without a callback does nothing', async ({ page }) => {
+        const errors: string[] = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await setup(page);
+        await openLoggedOut(page);
+
+        await page.evaluate(() => (window as any).PulsateSDK.isInAppNotificationEnabled());
+        expect(errors).toEqual([]);
+      });
+    });
+
+    test.describe('InApp enable/disable — Exceptions', () => {
+      test('localStorage throws: in-apps still show and set works for the page', async ({ page }) => {
+        const errors: string[] = [];
+        page.on('pageerror', (e) => errors.push(e.message));
+        await page.addInitScript((key) => {
+          const getItem = Storage.prototype.getItem;
+          const setItem = Storage.prototype.setItem;
+          Storage.prototype.getItem = function (k: string) {
+            if (k === key) throw new DOMException('blocked', 'SecurityError');
+            return getItem.call(this, k);
+          };
+          Storage.prototype.setItem = function (k: string, v: string) {
+            if (k === key) throw new DOMException('blocked', 'SecurityError');
+            return setItem.call(this, k, v);
+          };
+        }, FLAG_KEY);
+        const { stats } = await setup(page, [LARGE]);
+
+        await openAs(page, ALIAS_A);
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_impression']);
+
+        await setEnabled(page, false);
+        expect((await isEnabled(page)).value).toBe(false);
+        expect(errors).toEqual([]);
+      });
+
+      test('showLast applies the branding to the blocked in-app before showing it', async ({ page }) => {
+        const FEED_URL = 'https://bank.example/feed';
+        const openFeedInApp = structuredClone(LARGE);
+        const cta = openFeedInApp.in_app_notification.front.find((f: any) => f.type === 'call_to_action');
+        cta.attrs[0].destination_type = 'openfeed';
+        await setup(page, [openFeedInApp]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+        await page.route('**/api/v1/branding**', (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ enabled: true, feed_web_url: FEED_URL }),
+          })
+        );
+
+        await showLast(page);
+
+        await expect(page.locator('.pws-cta-item').first()).toHaveAttribute('href', FEED_URL);
+      });
+
+      test('the branding request fails during showLast: the in-app still shows', async ({ page }) => {
+        await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+        await page.route('**/api/v1/branding**', (route) => route.fulfill({ status: 500, body: '' }));
+
+        await showLast(page);
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+      });
+
+      test('a corrupt stored flag counts as enabled', async ({ page }) => {
+        await setup(page, [LARGE]);
+        await openLoggedOut(page);
+        await page.evaluate((k) => localStorage.setItem(k, 'not json'), FLAG_KEY);
+
+        await openAs(page, ALIAS_A);
+        await expect(page.locator('.pws-modal')).toBeVisible();
+      });
+
+      test('set with a non-boolean reports an error and changes nothing', async ({ page }) => {
+        await setup(page);
+        await openAs(page, ALIAS_A);
+
+        const message = await page.evaluate(
+          () =>
+            new Promise<string>((resolve) => {
+              (window as any).PulsateSDK.setErrorHandler((e: Error) => resolve(e.message));
+              (window as any).PulsateSDK.setInAppNotificationEnabled('false');
+            })
+        );
+
+        expect(message).toContain('setInAppNotificationEnabled expects a boolean');
+        expect(await flagMap(page)).toBeNull();
+        expect((await isEnabled(page)).value).toBe(true);
+      });
+    });
+
+    test.describe('InApp enable/disable — Simple', () => {
+      test('set(false) while branding is loading blocks the in-app', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await page.route('**/api/v1/branding**', async (route) => {
+          await page.evaluate(() => (window as any).PulsateSDK.setInAppNotificationEnabled(false));
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) });
+        });
+
+        await openAs(page, ALIAS_A);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+      });
+
+      test('endSession while showLast loads the branding: the in-app is not shown', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+        await page.route('**/api/v1/branding**', async (route) => {
+          await page.evaluate(() => (window as any).PulsateSDK.endSession());
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) });
+        });
+
+        await showLast(page);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+    });
+  });
+}

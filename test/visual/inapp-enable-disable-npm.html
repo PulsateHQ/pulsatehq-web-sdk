@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>InApp enable/disable (npm class) - Behaviour Test</title>
+    <link rel="stylesheet" href="./host-reset.css" />
+    <link rel="stylesheet" href="../../dist-npm/styles.css" />
+  </head>
+  <body>
+    <!--
+      Same query params as inapp-enable-disable.html, driving the public PulsateSDK class
+      of the npm package (dist-npm, built by `npm run build:npm`) instead of the UMD bundle:
+        ?alias=<alias>   addUser(<alias>) right after construction (omit: no user)
+        &showInapp=0     addUser with { showInapp: false }
+        &queue=1         call window.__pwsBeforeLoad(sdk) before addUser
+      The instance is exposed as window.PulsateSDK, so the spec drives both pages alike.
+    -->
+    <script type="module">
+      import PulsateSDK from '../../dist-npm/index.js';
+
+      // A local, unmocked host: nothing the spec forgets to mock reaches production.
+      const sdk = new PulsateSDK({
+        key: 'test-client-key-for-behaviour-tests',
+        apiUrl: `${location.origin}/mock-api`,
+      });
+      window.PulsateSDK = sdk;
+
+      const params = new URLSearchParams(location.search);
+      if (params.get('queue') && window.__pwsBeforeLoad) {
+        window.__pwsBeforeLoad(sdk);
+      }
+      const alias = params.get('alias');
+      if (alias) {
+        sdk.addUser(
+          { alias, guid: alias, firstName: 'Test', lastName: 'User' },
+          { showInapp: params.get('showInapp') !== '0' }
+        );
+      }
+    </script>
+  </body>
+</html>
