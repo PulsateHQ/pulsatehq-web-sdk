@@ -182,4 +182,6 @@ git diff vx.y.z..main -- package.json package-lock.json .nvmrc
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+This package is not open source. It is provided under the Pulsate Web SDK
+License; see [LICENSE](LICENSE). You may use it only if you have a valid written
+agreement with Pulsate covering the Pulsate services.
