@@ -135,11 +135,13 @@ If you do not agree to the updated license terms, you must not download,
 install, access, update to, or use the applicable future version of the SDK.
 
 10. Third-party components
-Any open source packages the SDK depends on are subject to their own licenses
-as declared in their package metadata.
+The SDK depends on the Pulsate Web SDK, which is subject to this same license,
+and on open source packages that are subject to their own licenses as declared
+in their package metadata.
 Pulsate publishes the package to npm and other package registries. Copies made
 by those registries, their mirrors and caches while serving the package are
-permitted. This gives no one else the right to distribute the SDK on their own.
+permitted. This gives no one else the right to distribute these files on their
+own.
 
 11. Governing law
 This license is governed by the laws of Ireland.
