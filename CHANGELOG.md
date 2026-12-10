@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/PulsateHQ/pulsatehq-web-sdk/compare/v1.0.1...v1.1.0) (2026-12-10)
+
+
+### Features
+
+* add in-app notification enable/disable API ([#16](https://github.com/PulsateHQ/pulsatehq-web-sdk/issues/16)) ([8e2958e](https://github.com/PulsateHQ/pulsatehq-web-sdk/commit/8e2958e8f5d1c8e2ec690571d944881493d9bf71))
+
 ## [1.0.1](https://github.com/PulsateHQ/pulsatehq-web-sdk/compare/v1.0.0...v1.0.1) (2026-10-08)
 
 
