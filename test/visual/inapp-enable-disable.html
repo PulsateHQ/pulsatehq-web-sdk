@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>InApp enable/disable - Behaviour Test</title>
+    <link rel="stylesheet" href="./host-reset.css" />
+    <link rel="stylesheet" href="../../dist/web-sdk.css" />
+  </head>
+  <body>
+    <!--
+      Query params drive what the page queues before the bundle loads, as an
+      integration does on every page:
+        ?alias=<alias>   queue addUser(<alias>)   (omit: no user, e.g. a login page)
+        &showInapp=0     addUser with { showInapp: false }
+        &queue=1         call window.__pwsBeforeLoad(PulsateSDK) first (set by the spec
+                         through addInitScript), to queue calls before the bundle loads
+    -->
+    <script>
+      (function (p) {
+        var PulsateSDK = {};
+        PulsateSDK.init = function () {
+          (PulsateSDK.q = PulsateSDK.q || []).push(...arguments);
+        };
+        PulsateSDK.addUser = PulsateSDK.init;
+        PulsateSDK.endSession = PulsateSDK.init.bind(null, { c: 'endSession' });
+        PulsateSDK.showFeed = function () {
+          PulsateSDK.init({ c: 'showFeed', args: arguments });
+        };
+        PulsateSDK.getUnreadCount = function () {
+          PulsateSDK.init({ c: 'getUnreadCount', args: arguments });
+        };
+        PulsateSDK.setErrorHandler = function () {
+          PulsateSDK.init({ c: 'setErrorHandler', args: arguments });
+        };
+        PulsateSDK.saveEvent = function () {
+          PulsateSDK.init({ c: 'saveEvent', args: arguments });
+        };
+        PulsateSDK.getInappNotification = function () {
+          PulsateSDK.init({ c: 'getInappNotification', args: arguments });
+        };
+        PulsateSDK.setInAppNotificationEnabled = function () {
+          PulsateSDK.init({ c: 'setInAppNotificationEnabled', args: arguments });
+        };
+        PulsateSDK.isInAppNotificationEnabled = function () {
+          PulsateSDK.init({ c: 'isInAppNotificationEnabled', args: arguments });
+        };
+        PulsateSDK.showLastInAppNotification = function () {
+          PulsateSDK.init({ c: 'showLastInAppNotification', args: arguments });
+        };
+        p.PulsateSDK = PulsateSDK;
+        PulsateSDK.init({ key: 'test-client-key-for-behaviour-tests' });
+      })(window);
+
+      (function () {
+        var params = new URLSearchParams(location.search);
+        if (params.get('queue') && window.__pwsBeforeLoad) {
+          window.__pwsBeforeLoad(PulsateSDK);
+        }
+        var alias = params.get('alias');
+        if (alias) {
+          PulsateSDK.addUser(
+            { alias: alias, guid: alias, firstName: 'Test', lastName: 'User' },
+            { showInapp: params.get('showInapp') !== '0' }
+          );
+        }
+      })();
+    </script>
+    <script src="../../dist/web-sdk.umd.cjs"></script>
+  </body>
+</html>

@@ -20,7 +20,9 @@ export class InAppLarge {
 
     public showInapp(
         notification: InAppNotificationLarge,
-        append: boolean = true
+        append: boolean = true,
+        // false for an in-app blocked earlier: its delivery was recorded when it was blocked
+        { sendDelivery = true }: { sendDelivery?: boolean } = {}
     ) {
         let inapp = this.createInapp(notification.front, notification.campaign_guid);
 
@@ -30,7 +32,9 @@ export class InAppLarge {
         this.attachEventListeners(markup);
         this.attachDismissEventListeners(notification.campaign_guid, markup);
 
-        this.saveStatistics("in_app_delivery", notification.campaign_guid);
+        if (sendDelivery) {
+            this.saveStatistics("in_app_delivery", notification.campaign_guid);
+        }
         this.saveStatistics("in_app_impression", notification.campaign_guid);
 
         if (append) {
