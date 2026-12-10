@@ -20,7 +20,7 @@ function createModal(content: string) {
 
   modal.addEventListener("click", (e) => {
     if ((e.target as Element)?.classList.contains("pws-close-modal")) {
-      setTimeout(() => clearModal(), 0);
+      setTimeout(() => clearModal(modal), 0);
     }
   });
 
@@ -34,15 +34,12 @@ function appendModal(modal: HTMLDivElement) {
   document.body.appendChild(modal);
 }
 
-function clearModal() {
-  const modal = document.querySelector(".pws-modal");
-  const backdrop = document.querySelector(".pws-backdrop");
-  if (modal) {
-    document.body.removeChild(modal);
+function clearModal(modal: HTMLDivElement) {
+  const backdrop = modal.previousElementSibling;
+  if (backdrop?.classList.contains("pws-backdrop")) {
+    backdrop.remove();
   }
-  if (backdrop) {
-    document.body.removeChild(backdrop);
-  }
+  modal.remove();
 }
 
 function attachFeed(feed: HTMLDivElement, cID?: string) {

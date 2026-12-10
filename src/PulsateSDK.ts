@@ -63,6 +63,7 @@ export default class PulsateSDKModel {
   waitingEvents: { c: WaitingEvents; args?: any[]; ifEnabled?: boolean }[] = [];
 
   #session: "active" | "inactive" = "inactive";
+  #showInapp = true;
 
   // endSession keeps `user` (its alias is still needed by the API call), but after
   // it no alias is known for the in-app flag until the next addUser.
@@ -225,22 +226,41 @@ export default class PulsateSDKModel {
       throw new Error("PulsateSDK: User Alias and Client Key are required");
     }
 
-    const alias = this.userAlias;
-    const response = await startSession(alias, this.#clientKey);
+    this.#showInapp = showInapp;
+
+    const response = await startSession(this.userAlias, this.#clientKey);
     const incoming = response.in_app_notification;
 
-    if (incoming) {
-      this.#inApp = incoming;
+    // Block before storeSession(): it drains the waiting events.
+    const present = incoming ? this.holdInapp(incoming, showInapp) : null;
+
+    this.storeSession();
+
+    if (present) {
+      present();
+    } else if (showInapp) {
+      this.showInapp();
+    }
+  }
+
+  private holdInapp(
+    incoming: InAppNotificationLarge | InAppNotificationSmall,
+    showInapp: boolean
+  ): () => void {
+    this.#inApp = incoming;
+
+    if (!showInapp) {
+      return () => {};
     }
 
+    const alias = this.userAlias;
     // Only large in-apps are rendered, so only they can be blocked.
-    const blockable = Boolean(incoming && showInapp && incoming.size === "large");
+    const blockable = incoming.size === "large";
     // A copy before branding mutates #inApp: the blocked in-app is stored unbranded.
     const rawInApp: InAppNotificationLarge | null = blockable
       ? JSON.parse(JSON.stringify(incoming))
       : null;
 
-    // Block before storeSession(): it drains the waiting events.
     let blocked = false;
     if (rawInApp && !isInAppEnabled(alias)) {
       this.blockInApp(alias, rawInApp);
@@ -251,9 +271,7 @@ export default class PulsateSDKModel {
       clearBlockedInApp();
     }
 
-    this.storeSession();
-
-    // Replaces showInapp() below: a blocked in-app still gets the branding (getInappNotification
+    // Replaces showInapp(): a blocked in-app still gets the branding (getInappNotification
     // can render it from #inApp), but is not shown.
     const showOrBlock = () => {
       if (blocked) {
@@ -266,25 +284,23 @@ export default class PulsateSDKModel {
         }
         return;
       }
-      this.showInapp();
+      if (this.#inApp) {
+        this.showInapp(incoming);
+      }
     };
 
     // Fetch branding in parallel and show inApp after branding completes
-    if (response.in_app_notification && showInapp) {
+    return () => {
       fetchBranding(this.userAlias, this.#clientKey)
         .then((branding) => {
-          if (this.#inApp) {
-            this.applyBranding(this.#inApp, branding);
-          }
+          this.applyBranding(incoming, branding);
           showOrBlock();
         })
         .catch((error) => {
           console.error("Failed to fetch branding:", error);
           showOrBlock();
         });
-    } else if (showInapp) {
-      this.showInapp();
-    }
+    };
   }
 
   /** Merges the app branding (feed URL) into the in-app, in place. */
@@ -381,20 +397,20 @@ export default class PulsateSDKModel {
     }
   }
 
-  private async showInapp() {
-    if (!this.#inApp || !this.isActiveIntegration) {
+  private async showInapp(inApp = this.#inApp) {
+    if (!inApp || !this.isActiveIntegration) {
       return;
     }
     // PUL-2051: Small in-apps are not supported on Web SDK; mirror the Q2 web
     // plugin which drops them (see q2/pulsate/PulsateMain/frontend/public/render_inapp.js).
-    if (this.#inApp.size !== "large") {
+    if (inApp.size !== "large") {
       return;
     }
-    this.showInappLarge();
+    this.showInappLarge(inApp);
   }
 
-  private async showInappLarge() {
-    if (!this.#inApp || !this.isActiveIntegration) {
+  private async showInappLarge(notification = this.#inApp) {
+    if (!notification || !this.isActiveIntegration) {
       return;
     }
 
@@ -404,7 +420,18 @@ export default class PulsateSDKModel {
       this.#errorHandler
     );
 
-    inApp.showInapp(this.#inApp as InAppNotificationLarge);
+    inApp.showInapp(notification as InAppNotificationLarge);
+  }
+
+  private receiveInapp(
+    inApp: InAppNotificationLarge | InAppNotificationSmall,
+    alias: GUID = this.userAlias
+  ) {
+    if (this.#loggedOut || this.userAlias !== alias) {
+      return;
+    }
+
+    this.holdInapp(inApp, this.#showInapp)();
   }
 
   private async onShowFeedEvent(cId?: string) {
@@ -413,20 +440,26 @@ export default class PulsateSDKModel {
         this.userAlias,
         this.#clientKey,
         this.#errorHandler,
+        (inApp) => this.receiveInapp(inApp),
         cId
       );
       this.#feed.showFeed();
     }
   }
 
-  private saveInappEvents(events: string[]) {
+  private async saveInappEvents(events: string[]) {
     if (this.isActiveIntegration) {
-      Statistics.saveInappEvents(
-        this.userAlias,
+      const alias = this.userAlias;
+      const inApp = await Statistics.saveInappEvents(
+        alias,
         events,
         this.#clientKey,
         this.#errorHandler
       );
+
+      if (inApp) {
+        this.receiveInapp(inApp, alias);
+      }
     }
   }
 
@@ -436,7 +469,8 @@ export default class PulsateSDKModel {
         this.#feed = new Feed(
           this.userAlias,
           this.#clientKey,
-          this.#errorHandler
+          this.#errorHandler,
+          (inApp) => this.receiveInapp(inApp)
         );
       }
     }
