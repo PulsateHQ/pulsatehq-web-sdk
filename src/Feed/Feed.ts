@@ -3,6 +3,8 @@ import { GUID, UserActionKey } from "../types/lib.js";
 import {
   FeedPostNotification,
   Feed as FeedType,
+  InAppNotificationLarge,
+  InAppNotificationSmall,
   NotificationAttrImage,
   NotificationAttrRichMedia,
 } from "../types/notification.type.js";
@@ -22,6 +24,9 @@ export class Feed {
     private userAlias: GUID,
     private clientKey: GUID,
     private errorHandler: (error: any) => void,
+    private onInapp: (
+      inApp: InAppNotificationLarge | InAppNotificationSmall
+    ) => void,
     containerID?: string
   ) {
     if (typeof containerID === "string") {
@@ -95,13 +100,17 @@ export class Feed {
     );
   }
 
-  private saveInappEvent(events: string) {
-    Statistics.saveInappEvents(
+  private async saveInappEvent(events: string) {
+    const inApp = await Statistics.saveInappEvents(
       this.userAlias,
       events.split(","),
       this.clientKey,
       this.errorHandler
     );
+
+    if (inApp) {
+      this.onInapp(inApp);
+    }
   }
 
   private createFeed(content: FeedPostNotification[]): string {
