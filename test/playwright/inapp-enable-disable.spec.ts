@@ -807,6 +807,40 @@ for (const h of HARNESSES) {
         expect(await flagMap(page)).toEqual({ '': false });
         expect((await isEnabled(page)).value).toBe(true);
       });
+
+      test('the routine init of the signed-in user does not take over a pending value set in another tab', async ({ page }) => {
+        await setup(page);
+        await openAs(page, ALIAS_A);
+        // another tab, on a logged-out page, called set(false)
+        await page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ '': false })), FLAG_KEY);
+
+        // the next page of this tab queues init(A) again, then calls it once more after load
+        await openAs(page, ALIAS_A);
+        await page.evaluate(
+          (a) => (window as any).PulsateSDK.addUser({ alias: a, guid: a, firstName: 'Test', lastName: 'User' }),
+          ALIAS_A
+        );
+        await settle(page);
+
+        expect(await flagMap(page)).toEqual({ '': false });
+        expect((await isEnabled(page)).value).toBe(true);
+      });
+
+      test('a sign-in after endSession on the same page takes over the pending value', async ({ page }) => {
+        await setup(page);
+        await openAs(page, ALIAS_A);
+        await endSession(page);
+        await setEnabled(page, false);
+
+        const updated = page.waitForRequest('**/api/v1/session/update');
+        await page.evaluate(
+          (a) => (window as any).PulsateSDK.addUser({ alias: a, guid: a, firstName: 'Test', lastName: 'User' }),
+          ALIAS_A
+        );
+        await updated;
+
+        expect(await flagMap(page)).toEqual({ [ALIAS_A]: false });
+      });
     });
 
     test.describe('InApp enable/disable — Interface', () => {
@@ -1057,6 +1091,358 @@ for (const h of HARNESSES) {
         await settle(page);
 
         await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+    });
+
+    test.describe('InApp enable/disable — late replies and pages left mid-request', () => {
+      const addUser = (page: Page, alias: string) =>
+        page.evaluate(
+          (a) => (window as any).PulsateSDK.addUser({ alias: a, guid: a, firstName: 'Test', lastName: 'User' }),
+          alias
+        );
+
+      const getInapp = (page: Page) =>
+        page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              (window as any).PulsateSDK.getInappNotification((m: unknown) => resolve(m ?? null))
+            )
+        );
+
+      const sessionStartOf = (page: Page, alias: string) =>
+        page.waitForResponse(
+          (r) => r.url().includes('/api/v1/session/start') && r.request().postDataJSON()?.alias === alias
+        );
+
+      test("A's session-start reply after A logs out and B logs in is dropped: B never sees A's in-app", async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await openLoggedOut(page);
+        await page.route('**/api/v1/session/start', async (route) => {
+          if (route.request().postDataJSON()?.alias !== ALIAS_A) {
+            return route.fallback();
+          }
+          // A's reply is late: A logs out and B's session starts before it arrives
+          const bUpdated = page.waitForRequest('**/api/v1/session/update');
+          await page.evaluate((b) => {
+            const sdk = (window as any).PulsateSDK;
+            sdk.endSession();
+            sdk.addUser({ alias: b, guid: b, firstName: 'Test', lastName: 'User' });
+          }, ALIAS_B);
+          await bUpdated;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+
+        const aReplied = sessionStartOf(page, ALIAS_A);
+        await addUser(page, ALIAS_A);
+        await aReplied;
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(await getInapp(page)).toBeNull();
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual([]);
+        expect(await blockedInApp(page)).toBeNull();
+        expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pws') || 'null')?.alias)).toBe(ALIAS_B);
+      });
+
+      test("a session-start reply after endSession does not restart the session or show its in-app", async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await openLoggedOut(page);
+        await page.route('**/api/v1/session/start', async (route) => {
+          const ended = page.waitForRequest('**/api/v1/session/end');
+          await page.evaluate(() => (window as any).PulsateSDK.endSession());
+          await ended;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+
+        const aReplied = sessionStartOf(page, ALIAS_A);
+        await addUser(page, ALIAS_A);
+        await aReplied;
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual([]);
+        expect(await page.evaluate(() => sessionStorage.getItem('pws'))).toBeNull();
+      });
+
+      test('getInappNotification showing a newer in-app clears the older held-back one', async ({ page }) => {
+        test.skip(isNpmClass(), NO_NEW_SESSION_ON_RELOAD);
+        const { stats } = await setup(page, [LARGE, LARGE_NEWER]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN } });
+        await openAs(page, ALIAS_A, { showInapp: false });
+
+        expect(await getInapp(page)).not.toBeNull();
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(await blockedInApp(page)).toBeNull();
+
+        await showLast(page);
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+      });
+
+      test('a page left while showLast loads the branding keeps the held-back in-app for the next page', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE, NONE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+        let hold = true;
+        // never answered while `hold`: the page is left before the branding arrives
+        await page.route('**/api/v1/branding**', (route) => (hold ? undefined : route.fallback()));
+
+        const brandingRequested = page.waitForRequest('**/api/v1/branding**');
+        await showLast(page);
+        await brandingRequested;
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+
+        hold = false;
+        await openAs(page, ALIAS_A);
+        await showLast(page);
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect
+          .poll(() => keysFor(stats, CAMPAIGN))
+          .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('two showLast calls while the branding loads show the in-app once', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await page.evaluate(() => {
+          const sdk = (window as any).PulsateSDK;
+          sdk.showLastInAppNotification();
+          sdk.showLastInAppNotification();
+        });
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+      });
+
+      test('two session starts while disabled: the second reply, with no in-app, does not show the held-back one', async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await disableFor(page, ALIAS_A);
+        let starts = 0;
+        await page.route('**/api/v1/session/start', async (route) => {
+          starts += 1;
+          if (starts > 1) {
+            // init run twice (e.g. StrictMode): the second reply comes after the first was handled
+            await new Promise((r) => setTimeout(r, 300));
+          }
+          const body = starts === 1 ? LARGE : NONE;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+        });
+
+        let updates = 0;
+        page.on('request', (r) => {
+          if (r.url().includes('/api/v1/session/update')) updates += 1;
+        });
+        await page.evaluate((a) => {
+          const sdk = (window as any).PulsateSDK;
+          const user = { alias: a, guid: a, firstName: 'Test', lastName: 'User' };
+          sdk.addUser(user);
+          sdk.addUser(user);
+        }, ALIAS_A);
+        await expect.poll(() => updates).toBe(2);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+      });
+
+      test('endSession before the session-start reply: the waiting callbacks still run once, nothing is shown', async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        const feed = fixture('feed-notifications.json');
+        await page.route('**/api/v1/notification/feed**', (route) =>
+          route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(feed) })
+        );
+        await openLoggedOut(page);
+        await page.route('**/api/v1/session/start', async (route) => {
+          const ended = page.waitForRequest('**/api/v1/session/end');
+          await page.evaluate(() => {
+            const w = window as any;
+            w.__counts = [];
+            w.__inapps = [];
+            w.PulsateSDK.getUnreadCount((r: { unreadCount: number }) => w.__counts.push(r.unreadCount));
+            w.PulsateSDK.getInappNotification((m: unknown) => w.__inapps.push(m ?? null));
+            w.PulsateSDK.endSession();
+          });
+          await ended;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+
+        // the user details are still sent, as before
+        const updated = page.waitForRequest('**/api/v1/session/update');
+        await addUser(page, ALIAS_A);
+        await updated;
+
+        await expect.poll(() => page.evaluate(() => (window as any).__counts)).toEqual([feed.total_unread]);
+        await settle(page);
+        expect(await page.evaluate(() => (window as any).__counts)).toEqual([feed.total_unread]);
+        expect(await page.evaluate(() => (window as any).__inapps)).toEqual([null]);
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual([]);
+        expect(await page.evaluate(() => sessionStorage.getItem('pws'))).toBeNull();
+      });
+
+      test('endSession before the session-start reply: an event queued by the snippet is still sent for the ended user', async ({ page }) => {
+        test.skip(isNpmClass(), 'npm class: no snippet queue, calls run on the instance');
+        await setup(page, [NONE]);
+        const sent: { alias: string }[] = [];
+        await page.route('**/api/v1/notification/inapp_events', (route) => {
+          sent.push(route.request().postDataJSON());
+          return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        });
+        await page.route('**/api/v1/session/start', async (route) => {
+          const ended = page.waitForRequest('**/api/v1/session/end');
+          await page.evaluate(() => (window as any).PulsateSDK.endSession());
+          await ended;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+        await queueBeforeLoad(page, (sdk) => sdk.saveEvent(['checkout']));
+
+        const updated = page.waitForRequest('**/api/v1/session/update');
+        await page.goto(harness(`?alias=${ALIAS_A}&queue=1`));
+        await updated;
+
+        await expect.poll(() => sent.length).toBe(1);
+        expect(sent[0]).toMatchObject({ alias: ALIAS_A });
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(await page.evaluate(() => sessionStorage.getItem('pws'))).toBeNull();
+      });
+
+      test('endSession then another sign-in before the first reply: the waiting callbacks run once, for the new user', async ({ page }) => {
+        await setup(page, [NONE]);
+        const feed = fixture('feed-notifications.json');
+        const feedAliases: string[] = [];
+        await page.route('**/api/v1/notification/feed**', (route) => {
+          feedAliases.push(new URL(route.request().url()).searchParams.get('alias') || '');
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(feed) });
+        });
+        await openLoggedOut(page);
+        await page.route('**/api/v1/session/start', async (route) => {
+          if (route.request().postDataJSON()?.alias !== ALIAS_A) {
+            return route.fallback();
+          }
+          const bUpdated = page.waitForRequest('**/api/v1/session/update');
+          await page.evaluate((b) => {
+            const w = window as any;
+            w.__counts = [];
+            w.PulsateSDK.getUnreadCount((r: { unreadCount: number }) => w.__counts.push(r.unreadCount));
+            w.PulsateSDK.endSession();
+            w.PulsateSDK.addUser({ alias: b, guid: b, firstName: 'Test', lastName: 'User' });
+          }, ALIAS_B);
+          await bUpdated;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+
+        const aReplied = sessionStartOf(page, ALIAS_A);
+        await addUser(page, ALIAS_A);
+        await aReplied;
+        await settle(page);
+
+        expect(await page.evaluate(() => (window as any).__counts)).toEqual([feed.total_unread]);
+        expect(feedAliases).toEqual([ALIAS_B]);
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+      });
+
+      test("a late reply after A and B both signed out runs only A's waiting callbacks: B's get B's data", async ({ page }) => {
+        await setup(page, [NONE]);
+        const feedAliases: string[] = [];
+        await page.route('**/api/v1/notification/feed**', (route) => {
+          const alias = new URL(route.request().url()).searchParams.get('alias') || '';
+          feedAliases.push(alias);
+          const body = { ...fixture('feed-notifications.json'), total_unread: alias === ALIAS_A ? 1 : 2 };
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+        });
+        await openLoggedOut(page);
+        // both replies are held until A and B have each signed in and out
+        const held: Record<string, () => Promise<void>> = {};
+        await page.route('**/api/v1/session/start', async (route) => {
+          const alias = route.request().postDataJSON()?.alias;
+          await new Promise<void>((resolve) => {
+            held[alias] = async () => {
+              await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(NONE) });
+              resolve();
+            };
+          });
+        });
+
+        await addUser(page, ALIAS_A);
+        await expect.poll(() => Boolean(held[ALIAS_A])).toBe(true);
+        await page.evaluate((b) => {
+          const w = window as any;
+          w.__counts = [];
+          w.PulsateSDK.endSession();
+          w.PulsateSDK.addUser({ alias: b, guid: b, firstName: 'Test', lastName: 'User' });
+          w.PulsateSDK.getUnreadCount((r: { unreadCount: number }) => w.__counts.push(r.unreadCount));
+          w.PulsateSDK.endSession();
+        }, ALIAS_B);
+        await expect.poll(() => Boolean(held[ALIAS_B])).toBe(true);
+
+        await held[ALIAS_A]();
+        await settle(page);
+        expect(await page.evaluate(() => (window as any).__counts)).toEqual([]);
+
+        await held[ALIAS_B]();
+        await expect.poll(() => page.evaluate(() => (window as any).__counts)).toEqual([2]);
+        expect(feedAliases).toEqual([ALIAS_B]);
+      });
+
+      test('showLast while a newer held-back in-app replaces the older one during the branding load shows the newer one', async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await disableFor(page, ALIAS_A);
+        let starts = 0;
+        let releaseSecond: () => void = () => {};
+        await page.route('**/api/v1/session/start', async (route) => {
+          starts += 1;
+          if (starts === 1) {
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+          }
+          // init run twice: the second reply, with a newer in-app, comes while showLast loads the branding
+          await new Promise<void>((r) => (releaseSecond = r));
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE_NEWER) });
+        });
+        let brandingCalls = 0;
+        let releaseBranding: () => void = () => {};
+        await page.route('**/api/v1/branding**', async (route) => {
+          brandingCalls += 1;
+          if (brandingCalls === 2) {
+            // the branding for showLast: held until the newer in-app is held back
+            await new Promise<void>((r) => (releaseBranding = r));
+          }
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        });
+
+        await page.evaluate((a) => {
+          const sdk = (window as any).PulsateSDK;
+          const user = { alias: a, guid: a, firstName: 'Test', lastName: 'User' };
+          sdk.addUser(user);
+          sdk.addUser(user);
+        }, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN } });
+        await expect.poll(() => starts).toBe(2);
+
+        await showLast(page);
+        await expect.poll(() => brandingCalls).toBeGreaterThanOrEqual(2);
+        releaseSecond();
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN_NEWER } });
+        releaseBranding();
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN_NEWER)).toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
         expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
         expect(await blockedInApp(page)).toBeNull();
       });
