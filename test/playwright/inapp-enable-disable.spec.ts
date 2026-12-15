@@ -1355,6 +1355,97 @@ for (const h of HARNESSES) {
         expect(feedAliases).toEqual([ALIAS_B]);
         await expect(page.locator('.pws-modal')).toHaveCount(0);
       });
+
+      test("a late reply after A and B both signed out runs only A's waiting callbacks: B's get B's data", async ({ page }) => {
+        await setup(page, [NONE]);
+        const feedAliases: string[] = [];
+        await page.route('**/api/v1/notification/feed**', (route) => {
+          const alias = new URL(route.request().url()).searchParams.get('alias') || '';
+          feedAliases.push(alias);
+          const body = { ...fixture('feed-notifications.json'), total_unread: alias === ALIAS_A ? 1 : 2 };
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+        });
+        await openLoggedOut(page);
+        // both replies are held until A and B have each signed in and out
+        const held: Record<string, () => Promise<void>> = {};
+        await page.route('**/api/v1/session/start', async (route) => {
+          const alias = route.request().postDataJSON()?.alias;
+          await new Promise<void>((resolve) => {
+            held[alias] = async () => {
+              await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(NONE) });
+              resolve();
+            };
+          });
+        });
+
+        await addUser(page, ALIAS_A);
+        await expect.poll(() => Boolean(held[ALIAS_A])).toBe(true);
+        await page.evaluate((b) => {
+          const w = window as any;
+          w.__counts = [];
+          w.PulsateSDK.endSession();
+          w.PulsateSDK.addUser({ alias: b, guid: b, firstName: 'Test', lastName: 'User' });
+          w.PulsateSDK.getUnreadCount((r: { unreadCount: number }) => w.__counts.push(r.unreadCount));
+          w.PulsateSDK.endSession();
+        }, ALIAS_B);
+        await expect.poll(() => Boolean(held[ALIAS_B])).toBe(true);
+
+        await held[ALIAS_A]();
+        await settle(page);
+        expect(await page.evaluate(() => (window as any).__counts)).toEqual([]);
+
+        await held[ALIAS_B]();
+        await expect.poll(() => page.evaluate(() => (window as any).__counts)).toEqual([2]);
+        expect(feedAliases).toEqual([ALIAS_B]);
+      });
+
+      test('showLast while a newer held-back in-app replaces the older one during the branding load shows the newer one', async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await disableFor(page, ALIAS_A);
+        let starts = 0;
+        let releaseSecond: () => void = () => {};
+        await page.route('**/api/v1/session/start', async (route) => {
+          starts += 1;
+          if (starts === 1) {
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+          }
+          // init run twice: the second reply, with a newer in-app, comes while showLast loads the branding
+          await new Promise<void>((r) => (releaseSecond = r));
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE_NEWER) });
+        });
+        let brandingCalls = 0;
+        let releaseBranding: () => void = () => {};
+        await page.route('**/api/v1/branding**', async (route) => {
+          brandingCalls += 1;
+          if (brandingCalls === 2) {
+            // the branding for showLast: held until the newer in-app is held back
+            await new Promise<void>((r) => (releaseBranding = r));
+          }
+          await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        });
+
+        await page.evaluate((a) => {
+          const sdk = (window as any).PulsateSDK;
+          const user = { alias: a, guid: a, firstName: 'Test', lastName: 'User' };
+          sdk.addUser(user);
+          sdk.addUser(user);
+        }, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN } });
+        await expect.poll(() => starts).toBe(2);
+
+        await showLast(page);
+        await expect.poll(() => brandingCalls).toBeGreaterThanOrEqual(2);
+        releaseSecond();
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN_NEWER } });
+        releaseBranding();
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN_NEWER)).toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
     });
   });
 }

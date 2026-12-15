@@ -59,8 +59,10 @@ export default class PulsateSDKModel {
   };
 
   // ifEnabled: a showLastInAppNotification queued by setInAppNotificationEnabled(true),
-  // dropped if in-apps are disabled again before it runs
-  waitingEvents: { c: WaitingEvents; args?: any[]; ifEnabled?: boolean }[] = [];
+  // dropped if in-apps are disabled again before it runs.
+  // gen: the #sessionGen it was queued in (none: queued by the snippet, i.e. 0), so a late
+  // session-start reply settles only the calls made for its own session.
+  waitingEvents: { c: WaitingEvents; args?: any[]; ifEnabled?: boolean; gen?: number }[] = [];
 
   #session: "active" | "inactive" = "inactive";
 
@@ -255,7 +257,7 @@ export default class PulsateSDKModel {
       // the reply for a session that has ended since: none of it applies to the current one
       if (this.#loggedOut) {
         // endSession, and no newer session start will run what waits for this one
-        this.settleEndedSessionStart(alias, user);
+        this.settleEndedSessionStart(alias, user, gen);
       }
       return false;
     }
@@ -327,9 +329,10 @@ export default class PulsateSDKModel {
    * and nothing is shown, but what waited for the reply still runs for the ended user, as it
    * did before, so no callback is left waiting and no event moves to the next user.
    */
-  private settleEndedSessionStart(alias: GUID, user: User) {
-    const waiting = this.waitingEvents;
-    this.waitingEvents = [];
+  private settleEndedSessionStart(alias: GUID, user: User, gen: number) {
+    // only what was queued for this session: a later user's calls wait for their own reply
+    const waiting = this.waitingEvents.filter((event) => (event.gen ?? 0) === gen);
+    this.waitingEvents = this.waitingEvents.filter((event) => (event.gen ?? 0) !== gen);
 
     waiting.forEach((event) => {
       const arg = event.args?.[0];
@@ -559,7 +562,7 @@ export default class PulsateSDKModel {
     callback: (markup: any | null) => void
   ): Promise<void> {
     if (!this.isActiveSession) {
-      this.waitingEvents.push({ c: "getInappNotification", args: [callback] });
+      this.waitingEvents.push({ c: "getInappNotification", args: [callback], gen: this.#sessionGen });
       return;
     }
 
@@ -584,7 +587,7 @@ export default class PulsateSDKModel {
     callback: ({ unreadCount }: { unreadCount: number }) => void
   ): Promise<void> {
     if (!this.isActiveSession) {
-      this.waitingEvents.push({ c: "getUnreadCount", args: [callback] });
+      this.waitingEvents.push({ c: "getUnreadCount", args: [callback], gen: this.#sessionGen });
       return;
     }
 
@@ -654,7 +657,7 @@ export default class PulsateSDKModel {
    */
   private showBlockedInApp({ ifEnabled }: { ifEnabled: boolean }): void {
     if (!this.isActiveSession) {
-      this.waitingEvents.push({ c: "showLastInAppNotification", ifEnabled });
+      this.waitingEvents.push({ c: "showLastInAppNotification", ifEnabled, gen: this.#sessionGen });
       return;
     }
 
@@ -699,11 +702,13 @@ export default class PulsateSDKModel {
         return;
       }
       const current = getBlockedInApp();
-      if (
-        current?.alias !== alias ||
-        current.inApp.campaign_guid !== blocked.inApp.campaign_guid
-      ) {
+      if (current?.alias !== alias) {
         // shown meanwhile (getInappNotification)
+        return;
+      }
+      if (current.inApp.campaign_guid !== blocked.inApp.campaign_guid) {
+        // a newer in-app was held back meanwhile: show that one instead (with its branding)
+        this.showBlockedInApp({ ifEnabled: show.ifEnabled });
         return;
       }
       clearBlockedInApp();
