@@ -68,6 +68,18 @@ export default class PulsateSDKModel {
   // it no alias is known for the in-app flag until the next addUser.
   #loggedOut = false;
 
+  // Bumped when the session ends or the user changes (bumpSession): a session-start reply
+  // or a branding that arrives after that belongs to the previous session and is dropped.
+  #sessionGen = 0;
+
+  // The showBlockedInApp waiting for its branding. A second call joins it instead of
+  // showing the in-app twice; ifEnabled stays true only if every call asked for it.
+  #blockedInAppShow: { ifEnabled: boolean } | null = null;
+
+  // The page is being left (pagehide): its pending requests are aborted, and a held-back
+  // in-app "shown" now would be lost with the page, so it stays stored for the next one.
+  #pageHidden = false;
+
   constructor(...args: any[]) {
     const options: PulsateSDKModelOptions = args[1] || {};
 
@@ -109,6 +121,10 @@ export default class PulsateSDKModel {
       DOM.attachStylesheet();
     }
 
+    window.addEventListener("pagehide", () => (this.#pageHidden = true));
+    // restored from the back/forward cache: the page is in use again
+    window.addEventListener("pageshow", () => (this.#pageHidden = false));
+
     // In-app enable/disable: the queued set/isEnabled calls run before the session starts
     // or resumes, so a queued set(false) blocks this page's in-app. Only an addUser takes
     // over a pending value; a resumed session keeps its own.
@@ -120,7 +136,9 @@ export default class PulsateSDKModel {
 
     if (this.isActiveIntegration) {
       this.startUserSession(showInapp)
-        .then(() => this.addUserDetails())
+        .then((started) => {
+          if (started) return this.addUserDetails();
+        })
         .catch((error) => this.#errorHandler(error));
     }
 
@@ -218,15 +236,21 @@ export default class PulsateSDKModel {
     this.waitingEvents = [];
   }
 
-  private async startUserSession(showInapp: boolean = true) {
-    if (this.#session === "active") return;
+  /** Resolves false if the session ended or the user changed before the reply came. */
+  private async startUserSession(showInapp: boolean = true): Promise<boolean> {
+    if (this.#session === "active") return true;
 
     if (!this.isActiveIntegration) {
       throw new Error("PulsateSDK: User Alias and Client Key are required");
     }
 
     const alias = this.userAlias;
+    const gen = this.#sessionGen;
     const response = await startSession(alias, this.#clientKey);
+    if (gen !== this.#sessionGen) {
+      // the reply for a session that has ended since: none of it applies to the current one
+      return false;
+    }
     const incoming = response.in_app_notification;
 
     if (incoming) {
@@ -256,14 +280,13 @@ export default class PulsateSDKModel {
     // Replaces showInapp() below: a blocked in-app still gets the branding (getInappNotification
     // can render it from #inApp), but is not shown.
     const showOrBlock = () => {
-      if (blocked) {
+      if (blocked || gen !== this.#sessionGen) {
+        // held back already, or the session ended (or another user signed in) meanwhile
         return;
       }
       if (rawInApp && !isInAppEnabled(alias)) {
-        // disabled while branding was loading; not kept if the session ended meanwhile
-        if (this.isActiveSession && this.userAlias === alias) {
-          this.blockInApp(alias, rawInApp);
-        }
+        // disabled while branding was loading
+        this.blockInApp(alias, rawInApp);
         return;
       }
       this.showInapp();
@@ -285,6 +308,8 @@ export default class PulsateSDKModel {
     } else if (showInapp) {
       this.showInapp();
     }
+
+    return true;
   }
 
   /** Merges the app branding (feed URL) into the in-app, in place. */
@@ -346,7 +371,14 @@ export default class PulsateSDKModel {
     this.triggerWaitingEvents();
   }
 
+  /** The session ended or the user changed: drops what is still loading for the previous one. */
+  private bumpSession() {
+    this.#sessionGen += 1;
+    this.#blockedInAppShow = null;
+  }
+
   private clearSession() {
+    this.bumpSession();
     this.#session = "inactive";
     sessionStorage.removeItem("pws");
     clearBlockedInApp();
@@ -397,6 +429,10 @@ export default class PulsateSDKModel {
     if (!this.#inApp || !this.isActiveIntegration) {
       return;
     }
+
+    // Any in-app shown supersedes the held-back one, as on iOS: showLastInAppNotification
+    // must not show an older in-app after this one.
+    clearBlockedInApp();
 
     const inApp = new InAppLarge(
       this.userAlias,
@@ -465,9 +501,12 @@ export default class PulsateSDKModel {
     clearBlockedInAppOfOtherUser(this.userAlias);
     if (previousAlias !== this.userAlias) {
       this.#inApp = null;
+      this.bumpSession();
     }
     this.startUserSession(showInapp)
-      .then(() => this.addUserDetails())
+      .then((started) => {
+        if (started) return this.addUserDetails();
+      })
       .catch((error) => this.#errorHandler(error));
   }
 
@@ -481,11 +520,7 @@ export default class PulsateSDKModel {
 
     // PUL-2051: Small in-apps are not supported on Web SDK (see showInapp above).
     if (this.#inApp && this.#inApp.size === "large") {
-      const blocked = getBlockedInApp();
-      if (blocked?.inApp.campaign_guid === this.#inApp.campaign_guid) {
-        // shown now: showLastInAppNotification must not show it a second time
-        clearBlockedInApp();
-      }
+      // showInappLarge clears the held-back in-app: showLastInAppNotification shows nothing after
       callback(this.showInappLarge());
     } else {
       callback(null);
@@ -582,30 +617,51 @@ export default class PulsateSDKModel {
       return;
     }
 
+    if (this.#blockedInAppShow) {
+      // already loading the branding for it: shown once, by that call
+      this.#blockedInAppShow.ifEnabled &&= ifEnabled;
+      return;
+    }
+
     const blocked = getBlockedInApp();
     if (!blocked) {
       return;
     }
 
-    // cleared before rendering, so a second call is a no-op
-    clearBlockedInApp();
-
     if (blocked.alias !== this.userAlias) {
       // another user's in-app: never shown to this one
+      clearBlockedInApp();
       return;
     }
 
+    // Kept in storage until it is shown: a page left while the branding loads keeps it.
     const alias = this.userAlias;
+    const gen = this.#sessionGen;
+    const show = { ifEnabled };
+    this.#blockedInAppShow = show;
+
     const render = (branding: Branding | null) => {
-      if (!this.isActiveSession || this.userAlias !== alias) {
-        // the session ended (or another user signed in) while the branding was loading
+      if (this.#blockedInAppShow === show) {
+        this.#blockedInAppShow = null;
+      }
+      if (gen !== this.#sessionGen || this.#pageHidden) {
+        // the session ended (or another user signed in), or the page is being left,
+        // while the branding was loading
         return;
       }
-      if (ifEnabled && !isInAppEnabled(alias)) {
-        // disabled again while the branding was loading: held back again, already counted
-        setBlockedInApp(alias, blocked.inApp);
+      if (show.ifEnabled && !isInAppEnabled(alias)) {
+        // disabled again while the branding was loading: stays held back, already counted
         return;
       }
+      const current = getBlockedInApp();
+      if (
+        current?.alias !== alias ||
+        current.inApp.campaign_guid !== blocked.inApp.campaign_guid
+      ) {
+        // shown meanwhile (getInappNotification)
+        return;
+      }
+      clearBlockedInApp();
       if (branding) {
         this.applyBranding(blocked.inApp, branding);
       }

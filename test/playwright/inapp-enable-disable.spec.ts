@@ -1061,5 +1061,138 @@ for (const h of HARNESSES) {
         expect(await blockedInApp(page)).toBeNull();
       });
     });
+
+    test.describe('InApp enable/disable — late replies and pages left mid-request', () => {
+      const addUser = (page: Page, alias: string) =>
+        page.evaluate(
+          (a) => (window as any).PulsateSDK.addUser({ alias: a, guid: a, firstName: 'Test', lastName: 'User' }),
+          alias
+        );
+
+      const getInapp = (page: Page) =>
+        page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              (window as any).PulsateSDK.getInappNotification((m: unknown) => resolve(m ?? null))
+            )
+        );
+
+      const sessionStartOf = (page: Page, alias: string) =>
+        page.waitForResponse(
+          (r) => r.url().includes('/api/v1/session/start') && r.request().postDataJSON()?.alias === alias
+        );
+
+      test("A's session-start reply after A logs out and B logs in is dropped: B never sees A's in-app", async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await openLoggedOut(page);
+        await page.route('**/api/v1/session/start', async (route) => {
+          if (route.request().postDataJSON()?.alias !== ALIAS_A) {
+            return route.fallback();
+          }
+          // A's reply is late: A logs out and B's session starts before it arrives
+          const bUpdated = page.waitForRequest('**/api/v1/session/update');
+          await page.evaluate((b) => {
+            const sdk = (window as any).PulsateSDK;
+            sdk.endSession();
+            sdk.addUser({ alias: b, guid: b, firstName: 'Test', lastName: 'User' });
+          }, ALIAS_B);
+          await bUpdated;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+
+        const aReplied = sessionStartOf(page, ALIAS_A);
+        await addUser(page, ALIAS_A);
+        await aReplied;
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(await getInapp(page)).toBeNull();
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual([]);
+        expect(await blockedInApp(page)).toBeNull();
+        expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pws') || 'null')?.alias)).toBe(ALIAS_B);
+      });
+
+      test("a session-start reply after endSession does not restart the session or show its in-app", async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await openLoggedOut(page);
+        await page.route('**/api/v1/session/start', async (route) => {
+          const ended = page.waitForRequest('**/api/v1/session/end');
+          await page.evaluate(() => (window as any).PulsateSDK.endSession());
+          await ended;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LARGE) });
+        });
+
+        const aReplied = sessionStartOf(page, ALIAS_A);
+        await addUser(page, ALIAS_A);
+        await aReplied;
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual([]);
+        expect(await page.evaluate(() => sessionStorage.getItem('pws'))).toBeNull();
+      });
+
+      test('getInappNotification showing a newer in-app clears the older held-back one', async ({ page }) => {
+        test.skip(isNpmClass(), NO_NEW_SESSION_ON_RELOAD);
+        const { stats } = await setup(page, [LARGE, LARGE_NEWER]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).toMatchObject({ inApp: { campaign_guid: CAMPAIGN } });
+        await openAs(page, ALIAS_A, { showInapp: false });
+
+        expect(await getInapp(page)).not.toBeNull();
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(await blockedInApp(page)).toBeNull();
+
+        await showLast(page);
+        await settle(page);
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+      });
+
+      test('a page left while showLast loads the branding keeps the held-back in-app for the next page', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE, NONE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+        let hold = true;
+        // never answered while `hold`: the page is left before the branding arrives
+        await page.route('**/api/v1/branding**', (route) => (hold ? undefined : route.fallback()));
+
+        const brandingRequested = page.waitForRequest('**/api/v1/branding**');
+        await showLast(page);
+        await brandingRequested;
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+
+        hold = false;
+        await openAs(page, ALIAS_A);
+        await showLast(page);
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await expect
+          .poll(() => keysFor(stats, CAMPAIGN))
+          .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+        expect(await blockedInApp(page)).toBeNull();
+      });
+
+      test('two showLast calls while the branding loads show the in-app once', async ({ page }) => {
+        const { stats } = await setup(page, [LARGE]);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await expect.poll(() => blockedInApp(page)).not.toBeNull();
+
+        await page.evaluate(() => {
+          const sdk = (window as any).PulsateSDK;
+          sdk.showLastInAppNotification();
+          sdk.showLastInAppNotification();
+        });
+        await expect(page.locator('.pws-modal')).toBeVisible();
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(1);
+        expect(keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
+      });
+    });
   });
 }
