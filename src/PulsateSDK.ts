@@ -126,10 +126,13 @@ export default class PulsateSDKModel {
     window.addEventListener("pageshow", () => (this.#pageHidden = false));
 
     // In-app enable/disable: the queued set/isEnabled calls run before the session starts
-    // or resumes, so a queued set(false) blocks this page's in-app. Only an addUser takes
-    // over a pending value; a resumed session keeps its own.
+    // or resumes, so a queued set(false) blocks this page's in-app. Only a sign-in takes
+    // over a pending value: neither a resumed session nor the routine init of the user
+    // this tab is already signed in as (the pending value may come from another tab).
     if (this.userAlias) {
-      consumePendingInAppEnabled(this.userAlias);
+      if (this.readSessionAlias() !== this.userAlias) {
+        consumePendingInAppEnabled(this.userAlias);
+      }
       clearBlockedInAppOfOtherUser(this.userAlias);
     }
     this.applyQueuedInAppCalls(this.userAlias || this.readSessionAlias());
@@ -245,10 +248,15 @@ export default class PulsateSDKModel {
     }
 
     const alias = this.userAlias;
+    const user = this.user;
     const gen = this.#sessionGen;
     const response = await startSession(alias, this.#clientKey);
     if (gen !== this.#sessionGen) {
       // the reply for a session that has ended since: none of it applies to the current one
+      if (this.#loggedOut) {
+        // endSession, and no newer session start will run what waits for this one
+        this.settleEndedSessionStart(alias, user);
+      }
       return false;
     }
     const incoming = response.in_app_notification;
@@ -305,11 +313,44 @@ export default class PulsateSDKModel {
           console.error("Failed to fetch branding:", error);
           showOrBlock();
         });
-    } else if (showInapp) {
+    } else if (showInapp && isInAppEnabled(alias)) {
+      // No in-app in this reply: shows the one kept from an earlier reply, as before. Not
+      // while disabled: that one was held back (e.g. init run twice before the first reply).
       this.showInapp();
     }
 
     return true;
+  }
+
+  /**
+   * endSession was called before the session-start reply came: the session is not restarted
+   * and nothing is shown, but what waited for the reply still runs for the ended user, as it
+   * did before, so no callback is left waiting and no event moves to the next user.
+   */
+  private settleEndedSessionStart(alias: GUID, user: User) {
+    const waiting = this.waitingEvents;
+    this.waitingEvents = [];
+
+    waiting.forEach((event) => {
+      const arg = event.args?.[0];
+      if (event.c === "getUnreadCount" && typeof arg === "function") {
+        // a feed of its own: this.#feed is not left holding the ended user's posts
+        new Feed(alias, this.#clientKey, this.#errorHandler)
+          .getUnreadCount()
+          .then((unreadCount) => arg({ unreadCount }))
+          .catch((error) => this.#errorHandler(error));
+      } else if (event.c === "getInappNotification" && typeof arg === "function") {
+        // the ended user's in-app is not shown after endSession
+        arg(null);
+      } else if (event.c === "saveEvent" && Array.isArray(arg) && arg.length > 0) {
+        Statistics.saveInappEvents(alias, arg, this.#clientKey, this.#errorHandler);
+      } else if (event.c === "setErrorHandler" && typeof arg === "function") {
+        this.setErrorHandler(arg);
+      }
+      // showFeed, showLastInAppNotification and endSession are dropped: the session ended
+    });
+
+    updateSession(user, this.#clientKey).catch((error) => this.#errorHandler(error));
   }
 
   /** Merges the app branding (feed URL) into the in-app, in place. */
@@ -494,9 +535,13 @@ export default class PulsateSDKModel {
     { showInapp }: { showInapp: boolean } = { showInapp: true }
   ): void {
     const previousAlias = this.userAlias;
+    const wasLoggedOut = this.#loggedOut;
     this.user = user;
     this.#loggedOut = false;
-    consumePendingInAppEnabled(this.userAlias);
+    // a sign-in, not the routine init of the user already signed in: see the constructor
+    if (wasLoggedOut || previousAlias !== this.userAlias) {
+      consumePendingInAppEnabled(this.userAlias);
+    }
     // another user without endSession: the previous user's in-app is dropped
     clearBlockedInAppOfOtherUser(this.userAlias);
     if (previousAlias !== this.userAlias) {
