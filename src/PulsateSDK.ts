@@ -82,6 +82,7 @@ export default class PulsateSDKModel {
     if (showInappSetting) {
       showInapp = showInappSetting.showInapp;
     }
+    this.#showInapp = showInapp;
 
     //exception for error handler
     const handler = this.waitingEvents.find(
@@ -220,13 +221,13 @@ export default class PulsateSDKModel {
   }
 
   private async startUserSession(showInapp: boolean = true) {
+    this.#showInapp = showInapp;
+
     if (this.#session === "active") return;
 
     if (!this.isActiveIntegration) {
       throw new Error("PulsateSDK: User Alias and Client Key are required");
     }
-
-    this.#showInapp = showInapp;
 
     const response = await startSession(this.userAlias, this.#clientKey);
     const incoming = response.in_app_notification;
@@ -238,8 +239,6 @@ export default class PulsateSDKModel {
 
     if (present) {
       present();
-    } else if (showInapp) {
-      this.showInapp();
     }
   }
 
@@ -284,7 +283,7 @@ export default class PulsateSDKModel {
         }
         return;
       }
-      if (this.#inApp) {
+      if (this.isCurrentMember(alias)) {
         this.showInapp(incoming);
       }
     };
@@ -423,11 +422,15 @@ export default class PulsateSDKModel {
     inApp.showInapp(notification as InAppNotificationLarge);
   }
 
+  private isCurrentMember(alias: GUID): boolean {
+    return !this.#loggedOut && this.userAlias === alias;
+  }
+
   private receiveInapp(
     inApp: InAppNotificationLarge | InAppNotificationSmall,
-    alias: GUID = this.userAlias
+    alias: GUID
   ) {
-    if (this.#loggedOut || this.userAlias !== alias) {
+    if (!this.isCurrentMember(alias)) {
       return;
     }
 
@@ -440,7 +443,7 @@ export default class PulsateSDKModel {
         this.userAlias,
         this.#clientKey,
         this.#errorHandler,
-        (inApp) => this.receiveInapp(inApp),
+        (inApp, alias) => this.receiveInapp(inApp, alias),
         cId
       );
       this.#feed.showFeed();
@@ -470,7 +473,7 @@ export default class PulsateSDKModel {
           this.userAlias,
           this.#clientKey,
           this.#errorHandler,
-          (inApp) => this.receiveInapp(inApp)
+          (inApp, alias) => this.receiveInapp(inApp, alias)
         );
       }
     }

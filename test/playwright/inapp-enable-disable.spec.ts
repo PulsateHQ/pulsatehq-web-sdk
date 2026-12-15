@@ -1107,6 +1107,35 @@ for (const h of HARNESSES) {
           .toEqual(['in_app_delivery', 'in_app_bounce', 'in_app_impression']);
       });
 
+      test('disabled, event response before the session start: the in-app stays blocked', async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await mockEvent(page, LARGE.in_app_notification);
+        await disableFor(page, ALIAS_A);
+        await openAs(page, ALIAS_A);
+        await endSession(page);
+        let releaseStart = () => {};
+        const startReleased = new Promise<void>((resolve) => (releaseStart = resolve));
+        await page.route('**/api/v1/session/start', async (route) => {
+          await startReleased;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(NONE) });
+        });
+
+        const started = page.waitForResponse('**/api/v1/session/start');
+        const responded = page.waitForResponse('**/api/v1/notification/inapp_events');
+        await page.evaluate((alias) => {
+          (window as any).PulsateSDK.addUser({ alias, guid: alias });
+          (window as any).PulsateSDK.saveEvent(['viewed_transfers']);
+        }, ALIAS_A);
+        await responded;
+        releaseStart();
+        await started;
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        await expect.poll(() => keysFor(stats, CAMPAIGN)).toEqual(['in_app_delivery', 'in_app_bounce']);
+        expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
+      });
+
       test('endSession while the event is sent: the in-app is neither shown nor counted', async ({ page }) => {
         const { stats } = await setup(page, [NONE]);
         await page.route('**/api/v1/notification/inapp_events', async (route) => {

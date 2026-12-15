@@ -34,6 +34,44 @@ function recordStatistics(page: Page) {
   return keys;
 }
 
+async function holdRoute(page: Page, url: string, body: object) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route(url, async (route) => {
+    await released;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  return release;
+}
+
+async function mockSessionEnd(page: Page) {
+  await page.route('**/api/v1/session/end', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) })
+  );
+}
+
+async function mockFeed(page: Page, body: object = feedResponse) {
+  await page.route('**/api/v1/notification/feed**', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+  );
+}
+
+const member = { alias: 'visual-test-user', guid: 'visual-test-user' };
+const nextMember = { alias: 'next-test-user', guid: 'next-test-user' };
+
+async function signInNextMember(page: Page, options?: { showInapp: boolean }) {
+  const started = page.waitForResponse('**/api/v1/session/start');
+  await page.evaluate(
+    ([user, opts]) => {
+      window.PulsateSDK.endSession();
+      window.PulsateSDK.addUser(user, opts);
+    },
+    [nextMember, options] as const
+  );
+  await started;
+  await page.waitForFunction((alias) => sessionStorage.getItem('pws')?.includes(alias), nextMember.alias);
+}
+
 async function openHarness(page: Page, harness = '/test/visual/inapp-large.html') {
   await page.goto(harness);
   await page.waitForFunction(() => sessionStorage.getItem('pws') !== null);
@@ -196,5 +234,182 @@ test.describe('InApp triggered by a feed button event', () => {
     expect(eventRequests).toHaveLength(1);
     await expect(page.locator('.pws-modal')).toBeVisible();
     await expect(page.locator('.pws-modal')).toContainText('Welcome to Pulsate');
+  });
+});
+
+test.describe('InApp triggered by saveEvent, across the member session', () => {
+  test('shows the in-app once when the event response arrives before the session start', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockSessionEnd(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await openHarness(page);
+    await page.evaluate(() => window.PulsateSDK.endSession());
+    const releaseStart = await holdRoute(page, '**/api/v1/session/start', {});
+
+    const started = page.waitForResponse('**/api/v1/session/start');
+    const responded = page.waitForResponse('**/api/v1/notification/inapp_events');
+    await page.evaluate((user) => {
+      window.PulsateSDK.addUser(user);
+      window.PulsateSDK.saveEvent(['viewed_transfers']);
+    }, member);
+    await responded;
+    await expect(page.locator('.pws-modal')).toHaveCount(1);
+
+    releaseStart();
+    await started;
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(1);
+  });
+
+  test('keeps showInapp: false when the session resumes on the next page', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await mockFeed(page);
+    await openHarness(page, '/test/visual/feed.html');
+    const sessionStarts: Request[] = [];
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/v1/session/start')) sessionStarts.push(request);
+    });
+
+    await page.goto('/test/visual/inapp-resume.html');
+    await page.waitForFunction(() => window.PulsateSDK.saveEvent.name.startsWith('bound'));
+    await saveEvent(page);
+    await page.waitForTimeout(300);
+
+    expect(sessionStarts).toHaveLength(0);
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+
+    await page.evaluate(() => window.PulsateSDK.getInappNotification(() => {}));
+
+    await expect(page.locator('.pws-modal')).toBeVisible();
+  });
+
+  test('keeps showInapp: false passed to addUser on an active session', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await openHarness(page);
+
+    await page.evaluate((user) => window.PulsateSDK.addUser(user, { showInapp: false }), member);
+    await saveEvent(page);
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+  });
+
+  test('drops the in-app when the member signs out before the event response arrives', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockSessionEnd(page);
+    const releaseEvent = await holdRoute(page, '**/api/v1/notification/inapp_events', eventResponse);
+    const statistics = recordStatistics(page);
+    await openHarness(page);
+
+    const responded = page.waitForResponse('**/api/v1/notification/inapp_events');
+    await page.evaluate(() => window.PulsateSDK.saveEvent(['viewed_transfers']));
+    await page.evaluate(() => window.PulsateSDK.endSession());
+    releaseEvent();
+    await responded;
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+    expect(statistics).toEqual([]);
+  });
+
+  test('does not show the in-app to the next member who signs in before the event response arrives', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockSessionEnd(page);
+    const releaseEvent = await holdRoute(page, '**/api/v1/notification/inapp_events', eventResponse);
+    const statistics = recordStatistics(page);
+    await openHarness(page);
+
+    const responded = page.waitForResponse('**/api/v1/notification/inapp_events');
+    await page.evaluate(() => window.PulsateSDK.saveEvent(['viewed_transfers']));
+    await signInNextMember(page);
+    releaseEvent();
+    await responded;
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+    expect(statistics).toEqual([]);
+  });
+
+  test('shows the next member only their own in-app when they sign in while branding loads', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockSessionEnd(page);
+    await mockEventRoute(page, 200, eventResponse);
+    const releaseBranding = await holdRoute(page, '**/api/v1/branding**', { enabled: false });
+    const statistics = recordStatistics(page);
+    await openHarness(page);
+    await page.route('**/api/v1/session/start', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sessionInappResponse) })
+    );
+
+    const brandingRequested = page.waitForRequest('**/api/v1/branding**');
+    await saveEvent(page);
+    await brandingRequested;
+    await signInNextMember(page);
+    const branded = page.waitForResponse('**/api/v1/branding**');
+    releaseBranding();
+    await branded;
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(1);
+    await expect(page.locator('.pws-modal')).toContainText('Important Announcement');
+    expect(statistics.filter((s) => s.campaignGuid === eventResponse.campaign_guid)).toEqual([]);
+  });
+
+  test('does not keep the in-app for getInappNotification after the member signs out', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockSessionEnd(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await mockFeed(page);
+    await openHarness(page, '/test/visual/feed.html');
+    await saveEvent(page);
+
+    const started = page.waitForResponse('**/api/v1/session/start');
+    await page.evaluate((user) => {
+      window.PulsateSDK.endSession();
+      window.PulsateSDK.addUser(user, { showInapp: false });
+    }, member);
+    await started;
+    await page.waitForFunction(() => sessionStorage.getItem('pws') !== null);
+    await page.evaluate(() => window.PulsateSDK.getInappNotification(() => {}));
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+  });
+
+  test('drops the in-app of the previous member when another member is added without signing out', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await mockFeed(page);
+    await openHarness(page, '/test/visual/feed.html');
+    await saveEvent(page);
+
+    await page.evaluate((user) => window.PulsateSDK.addUser(user, { showInapp: false }), nextMember);
+    await page.evaluate(() => window.PulsateSDK.getInappNotification(() => {}));
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+  });
+
+  test('does not show the in-app from the previous member\'s feed to the next member', async ({ page }) => {
+    await mockCommonRoutes(page);
+    const feedWithEvent = structuredClone(feedResponse);
+    const viewDetails = feedWithEvent.inbox_items[0].front.find((part: any) => part.type === 'call_to_action').attrs[0];
+    viewDetails.in_app_events = [{ value: 'viewed_transfers' }];
+    await mockFeed(page, feedWithEvent);
+    const eventRequests = await mockEventRoute(page, 200, eventResponse);
+    await openHarness(page);
+    await page.evaluate(() => window.PulsateSDK.showFeed());
+
+    await page.evaluate((user) => window.PulsateSDK.addUser(user), nextMember);
+    const responded = page.waitForResponse('**/api/v1/notification/inapp_events');
+    await page.locator('.pws-event[data-events="viewed_transfers"]').click();
+    await responded;
+    await page.waitForTimeout(300);
+
+    expect(eventRequests[0].postDataJSON().alias).toBe(member.alias);
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
   });
 });
