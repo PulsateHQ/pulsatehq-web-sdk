@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/PulsateHQ/pulsatehq-web-sdk/compare/v1.1.0...v1.1.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* drop late session replies, keep the held-back in-app until shown ([#20](https://github.com/PulsateHQ/pulsatehq-web-sdk/issues/20)) ([e0d90e1](https://github.com/PulsateHQ/pulsatehq-web-sdk/commit/e0d90e12dff259476e58f039091260642a6a5c94))
+
 ## [1.1.0](https://github.com/PulsateHQ/pulsatehq-web-sdk/compare/v1.0.1...v1.1.0) (2026-12-10)
 
 
