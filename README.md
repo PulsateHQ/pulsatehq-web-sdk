@@ -145,8 +145,8 @@ pulsate.isInAppNotificationEnabled((enabled) => console.log(enabled));
 ### `showLastInAppNotification()`
 
 Shows the in-app held back while in-app notifications were disabled, even if they still
-are. It reports an impression, which removes the bounce from the campaign stats. Does
-nothing if no in-app was held back.
+are. It reports an impression; the delivery and bounce reported when it was held back
+stay in the campaign stats. Does nothing if no in-app was held back.
 
 ## Controlling in-app notifications
 
