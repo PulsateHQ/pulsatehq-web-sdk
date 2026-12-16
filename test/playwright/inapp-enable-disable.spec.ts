@@ -1136,6 +1136,28 @@ for (const h of HARNESSES) {
         expect(await blockedInApp(page)).toMatchObject({ alias: ALIAS_A, inApp: { campaign_guid: CAMPAIGN } });
       });
 
+      test('showInapp: false passed to addUser, reload without it: the in-app waits for getInappNotification', async ({ page }) => {
+        const { stats } = await setup(page, [NONE]);
+        await mockEvent(page, LARGE.in_app_notification);
+        await openAs(page, ALIAS_A, { showInapp: false });
+
+        await openLoggedOut(page);
+        await page.waitForFunction(
+          (npm) => npm || (window as any).PulsateSDK.saveEvent.name.startsWith('bound'),
+          isNpmClass()
+        );
+        await saveEvent(page);
+        await settle(page);
+
+        await expect(page.locator('.pws-modal')).toHaveCount(0);
+        expect(keysFor(stats, CAMPAIGN)).toEqual([]);
+        expect(await blockedInApp(page)).toBeNull();
+
+        await page.evaluate(() => (window as any).PulsateSDK.getInappNotification(() => {}));
+
+        await expect(page.locator('.pws-modal')).toBeVisible();
+      });
+
       test('endSession while the event is sent: the in-app is neither shown nor counted', async ({ page }) => {
         const { stats } = await setup(page, [NONE]);
         await page.route('**/api/v1/notification/inapp_events', async (route) => {

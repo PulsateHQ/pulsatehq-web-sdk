@@ -43,7 +43,12 @@
         PulsateSDK.init({ key: 'test-client-key-for-visual-tests' });
       })(window);
 
-      PulsateSDK.init({ showInapp: false });
+      (function () {
+        var showInapp = new URLSearchParams(location.search).get('showInapp');
+        if (showInapp) {
+          PulsateSDK.init({ showInapp: showInapp !== '0' });
+        }
+      })();
     </script>
     <script src="../../dist/web-sdk.umd.cjs"></script>
   </body>

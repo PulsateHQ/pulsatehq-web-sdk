@@ -40,7 +40,7 @@ new Pulsate({ key, apiUrl?, showInapp? })
 | --- | --- | --- | --- |
 | `key` | `string` | — | Web SDK key. Required. |
 | `apiUrl` | `string` | production | Middleware base URL. Set it if you target a staging environment. |
-| `showInapp` | `boolean` | `true` | Show an in-app notification when the session starts. |
+| `showInapp` | `boolean` | `true` | Show in-app notifications by itself: at session start and when `saveEvent` or a feed button returns one. If omitted, a resumed session keeps the value of its last `addUser`. |
 
 The constructor touches `document` and `sessionStorage`, so in a server-rendered
 application it must run on the client only:
@@ -59,7 +59,10 @@ useEffect(() => {
 
 Starts a session for a user. `alias` and `guid` are required; `firstName`,
 `lastName`, `email`, `phone`, `age` and `gender` are optional. Pass
-`{ showInapp: false }` to suppress the in-app notification for this call.
+`{ showInapp: false }` if you render in-apps yourself with `getInappNotification`.
+The SDK then shows none by itself, at session start or from `saveEvent` and feed
+buttons. The setting is kept for the session in this tab, also after a reload,
+until the next `addUser` or a `showInapp` passed to the constructor.
 
 `init(user, options?)` is an alias of `addUser`.
 

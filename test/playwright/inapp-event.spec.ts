@@ -77,6 +77,11 @@ async function openHarness(page: Page, harness = '/test/visual/inapp-large.html'
   await page.waitForFunction(() => sessionStorage.getItem('pws') !== null);
 }
 
+async function resume(page: Page, query = '') {
+  await page.goto(`/test/visual/inapp-resume${query}`);
+  await page.waitForFunction(() => window.PulsateSDK.saveEvent.name.startsWith('bound'));
+}
+
 async function saveEvent(page: Page) {
   const responded = page.waitForResponse('**/api/v1/notification/inapp_events');
   await page.evaluate(() => window.PulsateSDK.saveEvent(['viewed_transfers']));
@@ -266,14 +271,13 @@ test.describe('InApp triggered by saveEvent, across the member session', () => {
     await mockCommonRoutes(page);
     await mockEventRoute(page, 200, eventResponse);
     await mockFeed(page);
-    await openHarness(page, '/test/visual/feed.html');
+    await openHarness(page);
     const sessionStarts: Request[] = [];
     page.on('request', (request) => {
       if (request.url().endsWith('/api/v1/session/start')) sessionStarts.push(request);
     });
 
-    await page.goto('/test/visual/inapp-resume.html');
-    await page.waitForFunction(() => window.PulsateSDK.saveEvent.name.startsWith('bound'));
+    await resume(page, '?showInapp=0');
     await saveEvent(page);
     await page.waitForTimeout(300);
 
@@ -281,6 +285,48 @@ test.describe('InApp triggered by saveEvent, across the member session', () => {
     await expect(page.locator('.pws-modal')).toHaveCount(0);
 
     await page.evaluate(() => window.PulsateSDK.getInappNotification(() => {}));
+
+    await expect(page.locator('.pws-modal')).toBeVisible();
+  });
+
+  test('keeps showInapp: false passed to addUser when the session resumes without a setting', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await mockFeed(page);
+    await openHarness(page, '/test/visual/feed.html');
+
+    await resume(page);
+    await saveEvent(page);
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+
+    await page.evaluate(() => window.PulsateSDK.getInappNotification(() => {}));
+
+    await expect(page.locator('.pws-modal')).toBeVisible();
+  });
+
+  test('lets showInapp passed on the resumed page replace the one kept from addUser', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await mockFeed(page);
+    await openHarness(page, '/test/visual/feed.html');
+
+    await resume(page, '?showInapp=1');
+    await saveEvent(page);
+
+    await expect(page.locator('.pws-modal')).toBeVisible();
+  });
+
+  test('lets a later addUser without showInapp: false show event in-apps after a reload', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockEventRoute(page, 200, eventResponse);
+    await mockFeed(page);
+    await openHarness(page, '/test/visual/feed.html');
+    await page.evaluate((user) => window.PulsateSDK.addUser(user), member);
+
+    await resume(page);
+    await saveEvent(page);
 
     await expect(page.locator('.pws-modal')).toBeVisible();
   });
@@ -295,6 +341,20 @@ test.describe('InApp triggered by saveEvent, across the member session', () => {
     await page.waitForTimeout(300);
 
     await expect(page.locator('.pws-modal')).toHaveCount(0);
+  });
+
+  test('keeps the session in-app for getInappNotification when the event returns a small one', async ({ page }) => {
+    await mockCommonRoutes(page, sessionInappResponse);
+    await mockEventRoute(page, 200, smallEventResponse);
+    await mockFeed(page);
+    await openHarness(page, '/test/visual/feed.html');
+
+    await saveEvent(page);
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.PulsateSDK.getInappNotification(() => {}));
+
+    await expect(page.locator('.pws-modal')).toBeVisible();
+    await expect(page.locator('.pws-modal')).toContainText('Important Announcement');
   });
 
   test('drops the in-app when the member signs out before the event response arrives', async ({ page }) => {

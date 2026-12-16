@@ -130,6 +130,11 @@ export default class PulsateSDKModel {
     if (session && !this.userAlias) {
       const user = JSON.parse(session);
       this.user = user;
+      this.setShowInapp(
+        showInappSetting
+          ? showInapp
+          : sessionStorage.getItem("pws_show_inapp") !== "false"
+      );
 
       this.storeSession();
     }
@@ -220,8 +225,19 @@ export default class PulsateSDKModel {
     this.waitingEvents = [];
   }
 
-  private async startUserSession(showInapp: boolean = true) {
+  private setShowInapp(showInapp: boolean) {
     this.#showInapp = showInapp;
+    try {
+      if (showInapp) {
+        sessionStorage.removeItem("pws_show_inapp");
+      } else {
+        sessionStorage.setItem("pws_show_inapp", "false");
+      }
+    } catch {}
+  }
+
+  private async startUserSession(showInapp: boolean = true) {
+    this.setShowInapp(showInapp);
 
     if (this.#session === "active") return;
 
@@ -430,7 +446,7 @@ export default class PulsateSDKModel {
     inApp: InAppNotificationLarge | InAppNotificationSmall,
     alias: GUID
   ) {
-    if (!this.isCurrentMember(alias)) {
+    if (!this.isCurrentMember(alias) || inApp.size !== "large") {
       return;
     }
 
