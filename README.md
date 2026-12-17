@@ -148,8 +148,8 @@ pulsate.isInAppNotificationEnabled((enabled) => console.log(enabled));
 ### `showLastInAppNotification()`
 
 Shows the in-app held back while in-app notifications were disabled, even if they still
-are. It reports an impression, which removes the bounce from the campaign stats. Does
-nothing if no in-app was held back.
+are. It reports an impression, which removes the bounce from the campaign stats (for
+in-apps sent by a journey, the bounce stays). Does nothing if no in-app was held back.
 
 ## Controlling in-app notifications
 
@@ -163,8 +163,9 @@ nothing if no in-app was held back.
 - **The held-back in-app** is kept for the current browser tab: it survives a reload but
   not a new tab. Only the latest one is kept, it is never shown to a different user, it
   is shown at most once, and `endSession()` discards it.
-- Only in-apps the SDK shows by itself are affected: large ones, at session start (the
-  Web SDK does not show small ones). With `{ showInapp: false }` nothing is held back, and
+- Only in-apps the SDK shows by itself are affected: large ones, at session start or
+  returned by `saveEvent` and feed buttons (the Web SDK does not show small ones). With
+  `{ showInapp: false }` nothing is held back, and
   `getInappNotification` ignores the setting: it returns the in-app as it always has.
 - The setting lives in `localStorage` (`pws_inapp_enabled`) and the held-back in-app in
   `sessionStorage` (`pws_blocked_inapp`). Only users who turned in-apps off are listed in

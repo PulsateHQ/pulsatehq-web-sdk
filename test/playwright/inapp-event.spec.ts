@@ -375,6 +375,21 @@ test.describe('InApp triggered by saveEvent, across the member session', () => {
     expect(statistics).toEqual([]);
   });
 
+  test('does not show the in-app returned by an event sent after the member signed out', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockSessionEnd(page);
+    await mockEventRoute(page, 200, eventResponse);
+    const statistics = recordStatistics(page);
+    await openHarness(page);
+    await page.evaluate(() => window.PulsateSDK.endSession());
+
+    await saveEvent(page);
+    await page.waitForTimeout(300);
+
+    await expect(page.locator('.pws-modal')).toHaveCount(0);
+    expect(statistics).toEqual([]);
+  });
+
   test('does not show the in-app to the next member who signs in before the event response arrives', async ({ page }) => {
     await mockCommonRoutes(page);
     await mockSessionEnd(page);

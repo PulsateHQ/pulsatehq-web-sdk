@@ -25,8 +25,7 @@ export class Feed {
     private clientKey: GUID,
     private errorHandler: (error: any) => void,
     private onInapp: (
-      inApp: InAppNotificationLarge | InAppNotificationSmall,
-      alias: GUID
+      inApp: InAppNotificationLarge | InAppNotificationSmall
     ) => void,
     containerID?: string
   ) {
@@ -110,7 +109,7 @@ export class Feed {
     );
 
     if (inApp) {
-      this.onInapp(inApp, this.userAlias);
+      this.onInapp(inApp);
     }
   }
 
