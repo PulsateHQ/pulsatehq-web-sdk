@@ -65,6 +65,7 @@ export default class PulsateSDKModel {
   waitingEvents: { c: WaitingEvents; args?: any[]; ifEnabled?: boolean; gen?: number }[] = [];
 
   #session: "active" | "inactive" = "inactive";
+  #showInapp = true;
 
   // endSession keeps `user` (its alias is still needed by the API call), but after
   // it no alias is known for the in-app flag until the next addUser.
@@ -151,6 +152,11 @@ export default class PulsateSDKModel {
     if (session && !this.userAlias) {
       const user = JSON.parse(session);
       this.user = user;
+      this.setShowInapp(
+        showInappSetting
+          ? showInapp
+          : sessionStorage.getItem("pws_show_inapp") !== "false"
+      );
 
       this.storeSession();
     }
@@ -241,8 +247,21 @@ export default class PulsateSDKModel {
     this.waitingEvents = [];
   }
 
+  private setShowInapp(showInapp: boolean) {
+    this.#showInapp = showInapp;
+    try {
+      if (showInapp) {
+        sessionStorage.removeItem("pws_show_inapp");
+      } else {
+        sessionStorage.setItem("pws_show_inapp", "false");
+      }
+    } catch {}
+  }
+
   /** Resolves false if the session ended or the user changed before the reply came. */
   private async startUserSession(showInapp: boolean = true): Promise<boolean> {
+    this.setShowInapp(showInapp);
+
     if (this.#session === "active") return true;
 
     if (!this.isActiveIntegration) {
@@ -263,18 +282,37 @@ export default class PulsateSDKModel {
     }
     const incoming = response.in_app_notification;
 
-    if (incoming) {
-      this.#inApp = incoming;
+    // Block before storeSession(): it drains the waiting events.
+    const present = incoming ? this.holdInapp(incoming, showInapp) : null;
+
+    this.storeSession();
+
+    if (present) {
+      present();
     }
 
+    return true;
+  }
+
+  private holdInapp(
+    incoming: InAppNotificationLarge | InAppNotificationSmall,
+    showInapp: boolean
+  ): () => void {
+    this.#inApp = incoming;
+
+    if (!showInapp) {
+      return () => {};
+    }
+
+    const alias = this.userAlias;
+    const gen = this.#sessionGen;
     // Only large in-apps are rendered, so only they can be blocked.
-    const blockable = Boolean(incoming && showInapp && incoming.size === "large");
+    const blockable = incoming.size === "large";
     // A copy before branding mutates #inApp: the blocked in-app is stored unbranded.
     const rawInApp: InAppNotificationLarge | null = blockable
       ? JSON.parse(JSON.stringify(incoming))
       : null;
 
-    // Block before storeSession(): it drains the waiting events.
     let blocked = false;
     if (rawInApp && !isInAppEnabled(alias)) {
       this.blockInApp(alias, rawInApp);
@@ -285,9 +323,7 @@ export default class PulsateSDKModel {
       clearBlockedInApp();
     }
 
-    this.storeSession();
-
-    // Replaces showInapp() below: a blocked in-app still gets the branding (getInappNotification
+    // Replaces showInapp(): a blocked in-app still gets the branding (getInappNotification
     // can render it from #inApp), but is not shown.
     const showOrBlock = () => {
       if (blocked || gen !== this.#sessionGen) {
@@ -299,29 +335,21 @@ export default class PulsateSDKModel {
         this.blockInApp(alias, rawInApp);
         return;
       }
-      this.showInapp();
+      this.showInapp(incoming);
     };
 
     // Fetch branding in parallel and show inApp after branding completes
-    if (response.in_app_notification && showInapp) {
+    return () => {
       fetchBranding(this.userAlias, this.#clientKey)
         .then((branding) => {
-          if (this.#inApp) {
-            this.applyBranding(this.#inApp, branding);
-          }
+          this.applyBranding(incoming, branding);
           showOrBlock();
         })
         .catch((error) => {
           console.error("Failed to fetch branding:", error);
           showOrBlock();
         });
-    } else if (showInapp && isInAppEnabled(alias)) {
-      // No in-app in this reply: shows the one kept from an earlier reply, as before. Not
-      // while disabled: that one was held back (e.g. init run twice before the first reply).
-      this.showInapp();
-    }
-
-    return true;
+    };
   }
 
   /**
@@ -338,7 +366,7 @@ export default class PulsateSDKModel {
       const arg = event.args?.[0];
       if (event.c === "getUnreadCount" && typeof arg === "function") {
         // a feed of its own: this.#feed is not left holding the ended user's posts
-        new Feed(alias, this.#clientKey, this.#errorHandler)
+        new Feed(alias, this.#clientKey, this.#errorHandler, () => {})
           .getUnreadCount()
           .then((unreadCount) => arg({ unreadCount }))
           .catch((error) => this.#errorHandler(error));
@@ -457,20 +485,20 @@ export default class PulsateSDKModel {
     }
   }
 
-  private async showInapp() {
-    if (!this.#inApp || !this.isActiveIntegration) {
+  private async showInapp(inApp = this.#inApp) {
+    if (!inApp || !this.isActiveIntegration) {
       return;
     }
     // PUL-2051: Small in-apps are not supported on Web SDK; mirror the Q2 web
     // plugin which drops them (see q2/pulsate/PulsateMain/frontend/public/render_inapp.js).
-    if (this.#inApp.size !== "large") {
+    if (inApp.size !== "large") {
       return;
     }
-    this.showInappLarge();
+    this.showInappLarge(inApp);
   }
 
-  private async showInappLarge() {
-    if (!this.#inApp || !this.isActiveIntegration) {
+  private async showInappLarge(notification = this.#inApp) {
+    if (!notification || !this.isActiveIntegration) {
       return;
     }
 
@@ -484,39 +512,59 @@ export default class PulsateSDKModel {
       this.#errorHandler
     );
 
-    inApp.showInapp(this.#inApp as InAppNotificationLarge);
+    inApp.showInapp(notification as InAppNotificationLarge);
+  }
+
+  private receiveInapp(
+    inApp: InAppNotificationLarge | InAppNotificationSmall,
+    gen: number
+  ) {
+    if (gen !== this.#sessionGen || this.#loggedOut || inApp.size !== "large") {
+      return;
+    }
+
+    this.holdInapp(inApp, this.#showInapp)();
   }
 
   private async onShowFeedEvent(cId?: string) {
     if (this.isActiveIntegration) {
+      const gen = this.#sessionGen;
       this.#feed = new Feed(
         this.userAlias,
         this.#clientKey,
         this.#errorHandler,
+        (inApp) => this.receiveInapp(inApp, gen),
         cId
       );
       this.#feed.showFeed();
     }
   }
 
-  private saveInappEvents(events: string[]) {
+  private async saveInappEvents(events: string[]) {
     if (this.isActiveIntegration) {
-      Statistics.saveInappEvents(
+      const gen = this.#sessionGen;
+      const inApp = await Statistics.saveInappEvents(
         this.userAlias,
         events,
         this.#clientKey,
         this.#errorHandler
       );
+
+      if (inApp) {
+        this.receiveInapp(inApp, gen);
+      }
     }
   }
 
   private async onGetUnreadCount(): Promise<number> {
     if (!this.#feed) {
       if (this.isActiveIntegration) {
+        const gen = this.#sessionGen;
         this.#feed = new Feed(
           this.userAlias,
           this.#clientKey,
-          this.#errorHandler
+          this.#errorHandler,
+          (inApp) => this.receiveInapp(inApp, gen)
         );
       }
     }

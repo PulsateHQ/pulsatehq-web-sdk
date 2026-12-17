@@ -1,4 +1,8 @@
-import { InappEventPayload } from "./types/notification.type.js";
+import {
+  InappEventPayload,
+  InAppNotificationLarge,
+  InAppNotificationSmall,
+} from "./types/notification.type.js";
 import { GUID, UserActionKey } from "./types/lib.js";
 import { getTimestampInSeconds } from "./service.js";
 import { saveInappEvent, saveStatistic } from "./api.js";
@@ -39,7 +43,7 @@ export class Statistics {
     events: string[],
     clientKey: GUID,
     errorHandler: (error: any) => void
-  ) {
+  ): Promise<InAppNotificationLarge | InAppNotificationSmall | null> {
     const in_app_events: InappEventPayload["in_app_events"] = events.map(
       (e) => ({
         name: e,
@@ -48,15 +52,17 @@ export class Statistics {
     );
 
     try {
-      await saveInappEvent(
+      const inApp = await saveInappEvent(
         {
           alias,
           in_app_events,
         },
         clientKey
       );
+      return inApp?.campaign_guid ? inApp : null;
     } catch (error) {
       errorHandler(error);
+      return null;
     }
   }
 }
