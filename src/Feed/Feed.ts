@@ -24,7 +24,7 @@ export class Feed {
     private userAlias: GUID,
     private clientKey: GUID,
     private errorHandler: (error: any) => void,
-    private onInapp: (
+    private onEventSent: () => (
       inApp: InAppNotificationLarge | InAppNotificationSmall
     ) => void,
     containerID?: string
@@ -101,6 +101,7 @@ export class Feed {
   }
 
   private async saveInappEvent(events: string) {
+    const receiveInapp = this.onEventSent();
     const inApp = await Statistics.saveInappEvents(
       this.userAlias,
       events.split(","),
@@ -109,7 +110,7 @@ export class Feed {
     );
 
     if (inApp) {
-      this.onInapp(inApp);
+      receiveInapp(inApp);
     }
   }
 

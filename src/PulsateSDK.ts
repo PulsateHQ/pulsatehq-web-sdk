@@ -366,7 +366,7 @@ export default class PulsateSDKModel {
       const arg = event.args?.[0];
       if (event.c === "getUnreadCount" && typeof arg === "function") {
         // a feed of its own: this.#feed is not left holding the ended user's posts
-        new Feed(alias, this.#clientKey, this.#errorHandler, () => {})
+        new Feed(alias, this.#clientKey, this.#errorHandler, () => () => {})
           .getUnreadCount()
           .then((unreadCount) => arg({ unreadCount }))
           .catch((error) => this.#errorHandler(error));
@@ -526,14 +526,23 @@ export default class PulsateSDKModel {
     this.holdInapp(inApp, this.#showInapp)();
   }
 
+  private feedEventSent(alias: GUID) {
+    const gen = this.#sessionGen;
+    return (inApp: InAppNotificationLarge | InAppNotificationSmall) => {
+      if (alias === this.userAlias) {
+        this.receiveInapp(inApp, gen);
+      }
+    };
+  }
+
   private async onShowFeedEvent(cId?: string) {
     if (this.isActiveIntegration) {
-      const gen = this.#sessionGen;
+      const alias = this.userAlias;
       this.#feed = new Feed(
-        this.userAlias,
+        alias,
         this.#clientKey,
         this.#errorHandler,
-        (inApp) => this.receiveInapp(inApp, gen),
+        () => this.feedEventSent(alias),
         cId
       );
       this.#feed.showFeed();
@@ -559,12 +568,12 @@ export default class PulsateSDKModel {
   private async onGetUnreadCount(): Promise<number> {
     if (!this.#feed) {
       if (this.isActiveIntegration) {
-        const gen = this.#sessionGen;
+        const alias = this.userAlias;
         this.#feed = new Feed(
-          this.userAlias,
+          alias,
           this.#clientKey,
           this.#errorHandler,
-          (inApp) => this.receiveInapp(inApp, gen)
+          () => this.feedEventSent(alias)
         );
       }
     }

@@ -487,4 +487,31 @@ test.describe('InApp triggered by saveEvent, across the member session', () => {
     expect(eventRequests[0].postDataJSON().alias).toBe(member.alias);
     await expect(page.locator('.pws-modal')).toHaveCount(0);
   });
+
+  test('shows the in-app from a feed button after the same member signs out and back in', async ({ page }) => {
+    await mockCommonRoutes(page);
+    await mockSessionEnd(page);
+    const feedWithEvent = structuredClone(feedResponse);
+    const viewDetails = feedWithEvent.inbox_items[0].front.find((part: any) => part.type === 'call_to_action').attrs[0];
+    viewDetails.in_app_events = [{ value: 'viewed_transfers' }];
+    await mockFeed(page, feedWithEvent);
+    const eventRequests = await mockEventRoute(page, 200, eventResponse);
+    await openHarness(page);
+    await page.evaluate(() => window.PulsateSDK.showFeed());
+
+    const started = page.waitForResponse('**/api/v1/session/start');
+    await page.evaluate((user) => {
+      window.PulsateSDK.endSession();
+      window.PulsateSDK.addUser(user);
+    }, member);
+    await started;
+    await page.waitForFunction(() => sessionStorage.getItem('pws') !== null);
+    const responded = page.waitForResponse('**/api/v1/notification/inapp_events');
+    await page.locator('.pws-event[data-events="viewed_transfers"]').click();
+    await responded;
+
+    expect(eventRequests).toHaveLength(1);
+    await expect(page.locator('.pws-modal')).toHaveCount(1);
+    await expect(page.locator('.pws-modal')).toContainText('Welcome to Pulsate');
+  });
 });
