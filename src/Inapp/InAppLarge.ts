@@ -1,4 +1,4 @@
-import { richTextClass } from "../richText.js";
+import { headlineClass, richTextClass, textHtml } from "../richText.js";
 import {GUID, InappActionKey, UserActionKey} from "../types/lib.js";
 import {DOM} from "../DOM/index.js";
 import {Statistics} from "../Statistics.js";
@@ -156,15 +156,14 @@ export class InAppLarge {
 
     private createHeadline(item: NotificationAttrHeadline): string {
         return `
-       <div class="pws-headline">${item.attrs[0].text}</div>
+       <div class="pws-headline${headlineClass(item.attrs[0])}">${textHtml(item.attrs[0])}</div>
     `;
     }
 
     private createText(item: NotificationAttrText): string {
-        const text = item.attrs[0].text;
-        const richClass = richTextClass(text);
+        const richClass = richTextClass(item.attrs[0]);
         return `
-      <div class="pws-text${richClass}">${text}</div>
+      <div class="pws-text${richClass}">${textHtml(item.attrs[0])}</div>
     `;
     }
 

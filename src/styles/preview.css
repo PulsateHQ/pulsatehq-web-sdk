@@ -140,6 +140,10 @@
   word-break: break-word;
 }
 
+.pws-headline--plain {
+  white-space: pre-wrap;
+}
+
 .pws-text {
   margin: 1em 0;
   white-space: pre-wrap;
