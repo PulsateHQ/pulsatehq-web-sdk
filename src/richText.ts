@@ -25,7 +25,7 @@ export function headlineClass({ plain }: TextAttrs): string {
 }
 
 /**
- * The HTML to insert for a headline or text part. Unmarked text is the Message author's
+ * The HTML to insert for a headline, heading or text part. Unmarked text is the Message author's
  * HTML and is returned as is; text marked `plain` is escaped, so it shows as sent.
  */
 export function textHtml({ text, plain }: TextAttrs): string {
