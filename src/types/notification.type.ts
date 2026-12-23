@@ -90,6 +90,11 @@ export interface NotificationAttrHeadline extends NotificationAttrBase {
   type: "headline";
   attrs: {
     text: string;
+    /**
+     * Set on text an outside caller sent through the Messages API: show it as sent,
+     * never parse it as HTML.
+     */
+    plain?: boolean;
   }[];
 }
 
@@ -97,12 +102,22 @@ export interface NotificationAttrHeading extends NotificationAttrBase {
   type: "heading";
   attrs: {
     text: string;
+    /**
+     * Set on text an outside caller sent through the Messages API: show it as sent,
+     * never parse it as HTML.
+     */
+    plain?: boolean;
   }[];
 }
 export interface NotificationAttrText extends NotificationAttrBase {
   type: "text";
   attrs: {
     text: string;
+    /**
+     * Set on text an outside caller sent through the Messages API: show it as sent,
+     * never parse it as HTML.
+     */
+    plain?: boolean;
   }[];
 }
 

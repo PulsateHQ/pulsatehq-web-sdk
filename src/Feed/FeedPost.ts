@@ -1,4 +1,4 @@
-import { richTextClass } from "../richText.js";
+import { headlineClass, richTextClass, textHtml } from "../richText.js";
 import { FeedActionKey, GUID } from "../types/lib.js";
 import {
   FeedPostNotification,
@@ -110,23 +110,26 @@ export class FeedPost {
     return `
        <div class="pws-headline pws-headline-feed ${
          classSuffix ? `pws-headline-${classSuffix}` : ""
-       }">${item.attrs[0].text}</div>
+       }${headlineClass(item.attrs[0])}">${textHtml(
+      item.attrs[0]
+    )}</div>
     `;
   }
 
   static createText(item: NotificationAttrText, classSuffix?: string): string {
-    const text = item.attrs[0].text;
-    const richClass = richTextClass(text);
+    const richClass = richTextClass(item.attrs[0]);
     return `
     <div  class="pws-text pws-text-feed ${
       classSuffix ? `pws-text-${classSuffix}` : ""
-    }${richClass}">${text}</div>
+    }${richClass}">${textHtml(item.attrs[0])}</div>
     `;
   }
 
   static createHeading(item: NotificationAttrHeading): string {
     return `
-       <div class="pws-headline pws-heading">${item.attrs[0].text}</div>
+       <div class="pws-headline pws-heading${headlineClass(
+         item.attrs[0]
+       )}">${textHtml(item.attrs[0])}</div>
     `;
   }
 
