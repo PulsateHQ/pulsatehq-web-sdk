@@ -127,7 +127,9 @@ export class FeedPost {
 
   static createHeading(item: NotificationAttrHeading): string {
     return `
-       <div class="pws-headline pws-heading">${item.attrs[0].text}</div>
+       <div class="pws-headline pws-heading${headlineClass(
+         item.attrs[0]
+       )}">${textHtml(item.attrs[0])}</div>
     `;
   }
 

@@ -30,7 +30,7 @@ const ALIAS = 'user-a';
 type SDK = { showFeed(containerId: string): void; showLastInAppNotification(): void };
 type SDKWindow = Window & { PulsateSDK: SDK };
 
-type PartType = 'headline' | 'text';
+type PartType = 'headline' | 'text' | 'heading';
 type Attrs = { text: string; plain?: boolean };
 type Part = { type: string; attrs: Attrs[] };
 
@@ -55,16 +55,18 @@ async function openFeed(page: Page, harness: string, feed: object) {
   await page.waitForSelector('.pws-feedpost', { state: 'visible' });
 }
 
-const selectorOf = (type: PartType) => (type === 'headline' ? '.pws-headline' : '.pws-text');
+const selectorOf = (type: PartType) => `.pws-${type}`;
 
 type Surface = {
   name: string;
+  types: PartType[];
   show: (page: Page, harness: string, type: PartType, attrs: Attrs) => Promise<Locator>;
 };
 
 const SURFACES: Surface[] = [
   {
     name: 'card front',
+    types: ['headline', 'text'],
     show: async (page, harness, type, attrs) => {
       const feed = fixture('feed-text-only.json');
       setParts(feed.inbox_items[0].front, type, attrs);
@@ -74,6 +76,7 @@ const SURFACES: Surface[] = [
   },
   {
     name: 'card back',
+    types: ['headline', 'text', 'heading'],
     show: async (page, harness, type, attrs) => {
       const feed = fixture('feed-text-only.json');
       const back = feed.inbox_items[0].back;
@@ -83,11 +86,13 @@ const SURFACES: Surface[] = [
       setParts(back, type, attrs);
       await openFeed(page, harness, feed);
       await page.locator('.pws-event[data-destination="card_back"]').click();
-      return page.locator(`.pws-feedpost-back ${selectorOf(type)}-back`);
+      const suffix = type === 'heading' ? '' : '-back';
+      return page.locator(`.pws-feedpost-back ${selectorOf(type)}${suffix}`);
     },
   },
   {
     name: 'large in-app',
+    types: ['headline', 'text'],
     show: async (page, harness, type, attrs) => {
       const session = fixture('inapp-large-notification.json');
       setParts(session.in_app_notification.front, type, attrs);
@@ -124,8 +129,8 @@ const lineCount = (el: Locator) =>
 
 for (const { build, harness } of HARNESSES) {
   test.describe(build, () => {
-    for (const { name, show } of SURFACES) {
-      for (const type of ['headline', 'text'] as const) {
+    for (const { name, types, show } of SURFACES) {
+      for (const type of types) {
         test.describe(`${name} ${type}`, () => {
           for (const [what, text] of Object.entries(LITERAL)) {
             test(`marked plain: ${what} shows exactly as sent`, async ({ page }) => {
