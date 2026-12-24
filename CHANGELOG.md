@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.2](https://github.com/PulsateHQ/pulsatehq-web-sdk/compare/v1.1.1...v1.1.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **inapp:** keep showInapp: false across reloads and a pending large in-app ([60aa65b](https://github.com/PulsateHQ/pulsatehq-web-sdk/commit/60aa65b32e850456d9ecff623df88702dccd3f06))
+* **inapp:** read the session counter when a feed event is sent ([4b5f4a2](https://github.com/PulsateHQ/pulsatehq-web-sdk/commit/4b5f4a2c5bb03015cdb738dca022d939587941ad))
+* show text marked plain as text, not HTML (PUL-3303) ([#22](https://github.com/PulsateHQ/pulsatehq-web-sdk/issues/22)) ([df28d27](https://github.com/PulsateHQ/pulsatehq-web-sdk/commit/df28d275abdafaa26245c0f39f4628c364eead5c))
+
 ## [1.1.1](https://github.com/PulsateHQ/pulsatehq-web-sdk/compare/v1.1.0...v1.1.1) (2026-12-15)
 
 
