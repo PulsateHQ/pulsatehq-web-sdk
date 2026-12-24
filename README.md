@@ -40,7 +40,7 @@ new Pulsate({ key, apiUrl?, showInapp? })
 | --- | --- | --- | --- |
 | `key` | `string` | — | Web SDK key. Required. |
 | `apiUrl` | `string` | production | Middleware base URL. Set it if you target a staging environment. |
-| `showInapp` | `boolean` | `true` | Show an in-app notification when the session starts. |
+| `showInapp` | `boolean` | `true` | Show in-app notifications by itself: at session start and when `saveEvent` or a feed button returns one. If omitted, a resumed session keeps the value of its last `addUser`. |
 
 The constructor touches `document` and `sessionStorage`, so in a server-rendered
 application it must run on the client only:
@@ -59,7 +59,10 @@ useEffect(() => {
 
 Starts a session for a user. `alias` and `guid` are required; `firstName`,
 `lastName`, `email`, `phone`, `age` and `gender` are optional. Pass
-`{ showInapp: false }` to suppress the in-app notification for this call.
+`{ showInapp: false }` if you render in-apps yourself with `getInappNotification`.
+The SDK then shows none by itself, at session start or from `saveEvent` and feed
+buttons. The setting is kept for the session in this tab, also after a reload,
+until the next `addUser` or a `showInapp` passed to the constructor.
 
 `init(user, options?)` is an alias of `addUser`.
 
@@ -160,8 +163,9 @@ in-apps sent by a journey, the bounce stays). Does nothing if no in-app was held
 - **The held-back in-app** is kept for the current browser tab: it survives a reload but
   not a new tab. Only the latest one is kept, it is never shown to a different user, it
   is shown at most once, and `endSession()` discards it.
-- Only in-apps the SDK shows by itself are affected: large ones, at session start (the
-  Web SDK does not show small ones). With `{ showInapp: false }` nothing is held back, and
+- Only in-apps the SDK shows by itself are affected: large ones, at session start or
+  returned by `saveEvent` and feed buttons (the Web SDK does not show small ones). With
+  `{ showInapp: false }` nothing is held back, and
   `getInappNotification` ignores the setting: it returns the in-app as it always has.
 - The setting lives in `localStorage` (`pws_inapp_enabled`) and the held-back in-app in
   `sessionStorage` (`pws_blocked_inapp`). Only users who turned in-apps off are listed in
