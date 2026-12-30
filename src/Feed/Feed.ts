@@ -27,6 +27,7 @@ export class Feed {
     private onEventSent: () => (
       inApp: InAppNotificationLarge | InAppNotificationSmall
     ) => void,
+    private onUnreadChanged: () => void,
     containerID?: string
   ) {
     if (typeof containerID === "string") {
@@ -36,18 +37,6 @@ export class Feed {
     this.clickListener = this.clickListener.bind(this);
     this.scrollListener = this.scrollListener.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
-  }
-
-  public async getUnreadCount(): Promise<number> {
-    if (!this.#feedPosts) {
-      await this.fetchFeed();
-    }
-
-    if (this.#feedPosts) {
-      return this.#feedPosts.total_unread;
-    }
-
-    return 0;
   }
 
   public async showFeed() {
@@ -64,6 +53,8 @@ export class Feed {
   private async fetchFeed() {
     const feed = await fetchFeed(this.userAlias, this.clientKey);
     this.#feedPosts = feed;
+    // loading the feed can mark its posts as read
+    this.onUnreadChanged();
   }
 
   private showFeedFront() {
@@ -329,6 +320,7 @@ export class Feed {
 
     try {
       await deleteNotification(this.userAlias, campaignGuid, this.clientKey);
+      this.onUnreadChanged();
       this.saveStatistics("card_delete", campaignGuid);
       this.dismissDeleteConfirmation();
 
