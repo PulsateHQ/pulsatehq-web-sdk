@@ -177,6 +177,21 @@ export function fetchFeed(userAlias: GUID, key: GUID): Promise<Feed> {
   );
 }
 
+/** Only the count: `per_page: "0"` returns no posts and never marks the feed as read. */
+export function fetchUnreadCount(userAlias: GUID, key: GUID): Promise<number> {
+  const query = {
+    alias: userAlias,
+    page: "1",
+    per_page: "0",
+  };
+
+  return get(
+    `${getApiUrl()}/api/v1/notification/feed`,
+    query,
+    key
+  ).then((feed: Feed) => feed.total_unread);
+}
+
 export function fetchBranding(userAlias: GUID, key: GUID) {
   const query = {
     alias: userAlias,

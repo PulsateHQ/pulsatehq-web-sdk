@@ -84,6 +84,13 @@ pulsate.getUnreadCount(({ unreadCount }) => {
 });
 ```
 
+Calls back with the current number of unread feed posts. It never marks posts as
+read, so it is safe to call for a badge. The server is asked at most once every
+30 seconds: calls in between get the last count at once, so you can poll it.
+Opening the feed, deleting a post or changing the user makes the next call ask again.
+
+After a click on a post, the count can take about a minute to go down.
+
 ### `getInappNotification(callback)`
 
 Hands you the notification markup instead of rendering it, so you can place it

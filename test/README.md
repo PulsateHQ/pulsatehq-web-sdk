@@ -64,6 +64,7 @@ npm run test:pw
 | `feed.spec.ts` | Feed Branded Button | branded orange dismiss button |
 | `feed.spec.ts` | Feed Narrow Viewport (720px) | narrow grid layout, narrow card back |
 | `inapp-enable-disable.spec.ts` | In-app enable/disable (`setInAppNotificationEnabled`, `isInAppNotificationEnabled`, `showLastInAppNotification`) | behaviour only (no screenshots), run against both the UMD bundle and the npm `PulsateSDK` class |
+| `unread-count.spec.ts` | Unread count (`getUnreadCount`) | behaviour only (no screenshots): count-only request, 30 s window, feed open, delete, user change, errors |
 | `plain-text.spec.ts` | Text marked `plain` (feed card front and back, large in-app) | behaviour only (no screenshots), run against both the UMD bundle and the npm `PulsateSDK` class: shown exactly as sent, line breaks kept, unmarked author HTML unchanged |
 
 Visual screenshots, DOM attribute assertions and behaviour-only specs. For the current
